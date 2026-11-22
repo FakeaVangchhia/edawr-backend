@@ -29,7 +29,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from api import audit, dispatch, push
+from api import audit, dispatch, payments, push
 from api.checkout import cancel_order, restock_failed_order
 from api.models import AuditLog, Order, OrderRejection, User
 from api.paging import filter_created_between, read_choice, read_page
@@ -37,6 +37,7 @@ from api.permissions import IsAdmin, IsAdminOrRider, IsRider
 from api.serializers import (
     AssignSerializer,
     OrderSerializer,
+    RefundSerializer,
     StatusSerializer,
     SuccessSerializer,
 )
@@ -103,11 +104,19 @@ class OrderListView(APIView):
     )
     def get(self, request):
         """GET /api/orders — newest first, each with its items nested."""
+        # The board is where held stock is most visible, so it sweeps too.
+        payments.expire_unpaid_orders()
+
         orders = ORDERS.order_by("-id")
 
         wanted = read_choice(request, "status", VALID_STATUSES)
         if wanted:
             orders = orders.filter(status=wanted)
+        else:
+            # Unpaid online checkouts are not orders the store should act on —
+            # the customer may yet abandon them — and abandoned ones were never
+            # orders at all. Asking for `?status=Awaiting payment` shows them.
+            orders = orders.sales()
 
         if _flag(request, "open"):
             orders = orders.exclude(status__in=Order.TERMINAL)
@@ -338,6 +347,17 @@ class OrderStatusView(APIView):
             # target alone, so a repeat PATCH of an already-Delivered order —
             # which `advance_status` answers with an empty change list — cannot
             # rewrite a collection that was recorded at the door an hour ago.
+            # An online order was paid before it left the store. A stated
+            # collection on one is a rider about to record cash that was never
+            # taken — and the customer being asked to pay twice. Refuse it.
+            if (
+                order.payment_method == Order.ONLINE
+                and payload.validated_data.get("amount_collected") is not None
+            ):
+                raise ValidationError(
+                    "This order was paid online; there is nothing to collect."
+                )
+
             if target == Order.DELIVERED and "paid_at" in changed:
                 if is_rider:
                     order.collected_by = request.user
@@ -498,6 +518,39 @@ class OrderRestockView(APIView):
             request, AuditLog.UPDATE, "order", order_id,
             f"Returned the stock from failed order #{order_id}",
         )
+        return Response(OrderSerializer(ORDERS.get(pk=order_id)).data)
+
+
+class OrderRefundView(APIView):
+    """POST /api/orders/{order_id}/refund — give an online payment back.
+
+    Cancelling a paid online order already refunds it automatically. This is
+    for the two cases that does not cover: the automatic refund failed
+    (Razorpay was down; `refund_error` says why) and this is the retry, or the
+    store decides to refund an order that was not cancelled — a failed delivery
+    the customer is owed for. Full refunds only.
+
+    Idempotent through `refunded_at`. 409 when there is nothing to refund; 502
+    when Razorpay refuses, with the reason recorded on the order.
+    """
+
+    permission_classes = [IsAdmin]
+
+    @extend_schema(request=RefundSerializer, responses=OrderSerializer)
+    def post(self, request, order_id: int):
+        payload = RefundSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        reason = (payload.validated_data.get("reason") or "").strip()
+
+        order = get_order(order_id)
+        already = order.refunded_at is not None
+        payments.refund(order, reason=reason or "Refunded by store")
+        if not already:
+            audit.record(
+                request, AuditLog.UPDATE, "order", order_id,
+                f"Refunded order #{order_id} (₹{order.amount_collected or order.grand_total})"
+                + (f" - {reason}" if reason else ""),
+            )
         return Response(OrderSerializer(ORDERS.get(pk=order_id)).data)
 
 

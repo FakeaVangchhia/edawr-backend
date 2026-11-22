@@ -30,7 +30,9 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from api import payments
 from api.checkout import BasketUnavailable, cancel_order, place_order, quote
+from api.exceptions import PaymentGatewayError
 from api.models import (
     Category,
     Customer,
@@ -49,6 +51,8 @@ from api.serializers import (
     CheckoutSerializer,
     CustomerLocationReportSerializer,
     OrderTrackingSerializer,
+    PaymentStartSerializer,
+    PaymentVerifySerializer,
     StoreCategorySerializer,
     StoreConfigSerializer,
     StoreProductSerializer,
@@ -109,6 +113,7 @@ class StoreConfigView(APIView):
                     "delivery_radius_km": store.delivery_radius_km,
                     "store_latitude": store.store_latitude,
                     "store_longitude": store.store_longitude,
+                    "online_payments": settings.ONLINE_PAYMENTS_ENABLED,
                 }
             ).data
         )
@@ -141,7 +146,7 @@ def _sold_since(window_days: int = POPULAR_WINDOW_DAYS):
 
     rows = (
         OrderItem.objects.filter(order__created_at__gte=since)
-        .exclude(order__status__in=(Order.CANCELLED, Order.FAILED))
+        .exclude(order__status__in=(Order.CANCELLED, Order.FAILED, Order.AWAITING_PAYMENT))
         .values(category=F("product__category"))
         .annotate(units=Coalesce(Sum("quantity"), 0))
     )
@@ -179,7 +184,11 @@ def _by_popularity(products):
     sold = Sum(
         "order_items__quantity",
         filter=Q(order_items__order__created_at__gte=since)
-        & ~Q(order_items__order__status__in=(Order.CANCELLED, Order.FAILED)),
+        & ~Q(
+            order_items__order__status__in=(
+                Order.CANCELLED, Order.FAILED, Order.AWAITING_PAYMENT
+            )
+        ),
     )
 
     return (
@@ -485,6 +494,11 @@ class CheckoutView(APIView):
         # should end up owning it.
         customer = request.user if isinstance(request.user, Customer) else None
 
+        # Give back stock held by abandoned online payments before this basket
+        # is checked against it. There is no background worker, and checkout is
+        # the moment the held units matter.
+        payments.expire_unpaid_orders()
+
         try:
             order, created = place_order(
                 serializer.validated_data, key, customer=customer
@@ -497,13 +511,31 @@ class CheckoutView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        # An online order needs a Razorpay order before the browser can pay.
+        # Created here, after `place_order` committed, so no row lock is held
+        # across the HTTP call. If Razorpay is unreachable the order is
+        # cancelled at once — its stock goes back and the customer can choose
+        # cash — rather than left holding stock for the whole window.
+        payment = None
+        if order.status == Order.AWAITING_PAYMENT:
+            try:
+                payment = payments.start(order)
+            except PaymentGatewayError:
+                cancel_order(order, "Payment could not be started")
+                raise
+
         order = TRACKED_ORDERS.get(pk=order.pk)
         # 200 for a replay. The body is identical either way — same order, same
         # tracking token — so a client that ignores the distinction still works;
         # the status is there for the one that wants to know whether its retry
         # was the request that counted.
+        body = OrderTrackingSerializer(order).data
+        # `payment` is present exactly when the browser must now open Razorpay
+        # Checkout; a cash order's body is unchanged.
+        if payment is not None:
+            body["payment"] = PaymentStartSerializer(payment).data
         return Response(
-            OrderTrackingSerializer(order).data,
+            body,
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
 
@@ -575,6 +607,56 @@ class OrderTrackingView(APIView):
 
     @extend_schema(responses=OrderTrackingSerializer)
     def get(self, request, token: str):
+        order = get_tracked_order(token)
+        # A customer watching an abandoned payment should see it end when the
+        # window does, not whenever the next checkout happens to sweep.
+        if order.payment_expires_at and order.payment_expires_at <= timezone.now():
+            payments.expire_unpaid_orders()
+            order = get_tracked_order(token)
+        return Response(OrderTrackingSerializer(order).data)
+
+
+class OrderPaymentView(APIView):
+    """POST /api/store/orders/{token}/payment — open (or reopen) the payment window.
+
+    Checkout already returns these options, so this is for the second try: the
+    customer dismissed Razorpay Checkout, or reloaded, and the tracking page
+    offers "Pay now" while the order is still `Awaiting payment`. It reuses the
+    Razorpay order checkout created, so the amount cannot drift. 409 once the
+    order is paid, cancelled or cash.
+    """
+
+    throttle_scope = "tracking"
+
+    @extend_schema(request=None, responses=PaymentStartSerializer)
+    def post(self, request, token: str):
+        order = get_tracked_order(token)
+        return Response(PaymentStartSerializer(payments.start(order)).data)
+
+
+class OrderPaymentVerifyView(APIView):
+    """POST /api/store/orders/{token}/payment/verify — "I paid", from the browser.
+
+    The body is what Razorpay Checkout's success handler receives, verbatim.
+    The signature is checked, then the payment is fetched from Razorpay and its
+    amount compared with the order's server-computed total — see
+    `payments.confirm`. Idempotent: a repeat answers 200 with the same order.
+    """
+
+    throttle_scope = "tracking"
+
+    @extend_schema(request=PaymentVerifySerializer, responses=OrderTrackingSerializer)
+    def post(self, request, token: str):
+        order = get_tracked_order(token)
+        payload = PaymentVerifySerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        data = payload.validated_data
+        payments.verify_from_browser(
+            order,
+            razorpay_order_id=data["razorpay_order_id"],
+            razorpay_payment_id=data["razorpay_payment_id"],
+            signature=data["razorpay_signature"],
+        )
         return Response(OrderTrackingSerializer(get_tracked_order(token)).data)
 
 

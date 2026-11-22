@@ -492,6 +492,21 @@ class OrderQuerySet(models.QuerySet):
         """
         return self.prefetch_related("items").select_related("delivery_boy")
 
+    def sales(self):
+        """Every order that was ever a sale — i.e. not an abandoned online payment.
+
+        An online checkout creates its order *before* the customer pays, so the
+        stock is reserved while the Razorpay window is open. Most of those are
+        paid within a minute; some are abandoned, and `payments` cancels them
+        when the window closes. Neither the waiting nor the abandoned ones were
+        ever orders anybody placed, so analytics, the console's order list and
+        the bestseller shelf read through this. `paid_at` is the test because it
+        is stamped the moment the gateway confirms the money and never cleared
+        — a paid order that is later cancelled and refunded still counts as the
+        cancellation it was.
+        """
+        return self.exclude(payment_method=Order.ONLINE, paid_at__isnull=True)
+
 
 class Order(models.Model):
     """One customer order, from placement to doorstep.
@@ -503,6 +518,7 @@ class Order(models.Model):
 
     objects = OrderQuerySet.as_manager()
 
+    AWAITING_PAYMENT = "Awaiting payment"
     PLACED = "Placed"
     PACKING = "Packing"
     READY = "Ready"
@@ -512,6 +528,7 @@ class Order(models.Model):
     FAILED = "Failed"
 
     STATUS_CHOICES = [
+        (AWAITING_PAYMENT, "Awaiting payment"),
         (PLACED, "Placed"),
         (PACKING, "Packing"),
         (READY, "Ready for pickup"),
@@ -542,7 +559,15 @@ class Order(models.Model):
     #   wherever the rider is. `checkout.restock_failed_order()` is what returns
     #   the units, and a manager calls it when the goods are physically back on
     #   the shelf.
+    #
+    #   Awaiting payment -> Placed  is an online checkout whose money Razorpay
+    #   has confirmed, and `payments.confirm()` is the only caller — no staff
+    #   or rider target includes Placed, so nobody can wave an unpaid order
+    #   through. Awaiting payment -> Cancelled is the customer giving up, or
+    #   the payment window closing (`payments.expire_unpaid_orders`); either
+    #   way `checkout.cancel_order` puts the reserved stock back.
     TRANSITIONS: dict[str, tuple[str, ...]] = {
+        AWAITING_PAYMENT: (PLACED, CANCELLED),
         PLACED: (PACKING, CANCELLED),
         PACKING: (READY, CANCELLED),
         READY: (DISPATCHED, PACKING, CANCELLED),
@@ -554,12 +579,15 @@ class Order(models.Model):
 
     # Statuses where the goods have not left the store, so cancelling can safely
     # put the stock back.
-    CANCELLABLE = (PLACED, PACKING, READY)
+    CANCELLABLE = (AWAITING_PAYMENT, PLACED, PACKING, READY)
     # Statuses that are over. Used to keep finished orders out of live feeds.
     TERMINAL = (DELIVERED, CANCELLED, FAILED)
 
     COD = "cod"
-    PAYMENT_CHOICES = [(COD, "Cash on delivery")]
+    # Paid through Razorpay before the order reaches the store. See
+    # api/payments.py for the whole lifecycle.
+    ONLINE = "online"
+    PAYMENT_CHOICES = [(COD, "Cash on delivery"), (ONLINE, "Paid online")]
 
     # How fast the customer asked for it, and therefore what they were charged
     # and what they were promised. Stored as a word rather than a boolean
@@ -682,6 +710,27 @@ class Order(models.Model):
         db_column="collected_by_id",
     )
 
+    # --- online payment (Razorpay) ---------------------------------------
+    # For an online order `paid_at` / `amount_collected` mean the same thing
+    # they mean for cash — when the money arrived and how much — but they are
+    # stamped by `payments.confirm()` when Razorpay confirms the capture, not
+    # at the door, and `collected_by` stays NULL because no rider took any.
+    # The cash reconciliation filters on `payment_method="cod"` so a card
+    # payment is never counted as money a rider owes the till.
+    #
+    # Both ids unique: one Razorpay order belongs to one of ours, and one
+    # payment can settle exactly one order. The second constraint is what
+    # stops a replayed verify call from attaching the same payment twice.
+    razorpay_order_id = models.CharField(max_length=64, null=True, blank=True, unique=True)
+    razorpay_payment_id = models.CharField(max_length=64, null=True, blank=True, unique=True)
+    # Set when a refund has been *accepted* by Razorpay (it may still take
+    # days to reach the customer's bank). `refund_error` holds the last
+    # refusal so the console can show why a cancelled, paid order still has
+    # the customer's money; it is cleared when a retry succeeds.
+    razorpay_refund_id = models.CharField(max_length=64, null=True, blank=True)
+    refunded_at = models.DateTimeField(null=True, blank=True)
+    refund_error = models.CharField(max_length=255, null=True, blank=True)
+
     # --- the delivery promise --------------------------------------------
     # Both snapshotted per order rather than read from settings at display
     # time, so re-tuning a tier never rewrites what an existing customer was
@@ -784,6 +833,32 @@ class Order(models.Model):
             return None
         return int((self.delivered_at - self.created_at).total_seconds() // 60)
 
+    # --- payment ---------------------------------------------------------
+    @property
+    def payment_expires_at(self):
+        """When an unpaid online order gives its stock back. None otherwise."""
+        if self.status != self.AWAITING_PAYMENT or self.created_at is None:
+            return None
+        return self.created_at + timedelta(minutes=settings.PAYMENT_WINDOW_MINUTES)
+
+    @property
+    def payment_status(self) -> str:
+        """One word for the money, derived rather than stored.
+
+        `cod_due` / `cod_collected` for cash; `awaiting` / `paid` / `refunded`
+        / `refund_pending` / `unpaid` for online. Derived from the columns that
+        record what happened, so it cannot disagree with them.
+        """
+        if self.payment_method == self.COD:
+            return "cod_collected" if self.paid_at else "cod_due"
+        if self.paid_at is None:
+            return "awaiting" if self.status == self.AWAITING_PAYMENT else "unpaid"
+        if self.refunded_at:
+            return "refunded"
+        if self.status in (self.CANCELLED,):
+            return "refund_pending"
+        return "paid"
+
     # --- the state machine -----------------------------------------------
     def can_transition_to(self, new_status: str) -> bool:
         return new_status in self.TRANSITIONS.get(self.status, ())
@@ -838,6 +913,11 @@ class Order(models.Model):
                 self.was_late = elapsed > self.promised_minutes
                 changed += ["delivered_in_minutes", "was_late"]
 
+            # An online order was paid before it was packed; `payments.confirm`
+            # stamped `paid_at` then, and the doorstep is not a payment event.
+            # Restamping here would move the money to the wrong day and make
+            # the rider look as though they collected it.
+            if new_status == self.DELIVERED and self.payment_method == self.COD:
                 # Cash on delivery means the money and the goods change hands at
                 # the same instant, so this is the moment the payment happened
                 # and there is no later one to wait for.

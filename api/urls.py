@@ -27,6 +27,7 @@ from api.views import (
     delivery,
     meta,
     orders,
+    payments,
     products,
     promos,
     reports,
@@ -38,6 +39,15 @@ from api.views import (
 )
 
 urlpatterns = [
+    # --- payment provider (public, signature-verified) --------------------
+    # Razorpay's webhook. No token — the HMAC over the raw body, under
+    # RAZORPAY_WEBHOOK_SECRET, is the credential. See api/views/payments.py.
+    path(
+        "api/payments/razorpay/webhook",
+        payments.RazorpayWebhookView.as_view(),
+        name="razorpay-webhook",
+    ),
+
     # --- meta (public) ----------------------------------------------------
     path("api/health", meta.health, name="health"),
     path("api/health/ready", meta.readiness, name="readiness"),
@@ -140,6 +150,16 @@ urlpatterns = [
     path("api/store/orders", store.CheckoutView.as_view(), name="store-checkout"),
     path("api/store/orders/<str:token>", store.OrderTrackingView.as_view(), name="store-order-track"),
     path("api/store/orders/<str:token>/cancel", store.OrderCancelView.as_view(), name="store-order-cancel"),
+    # Online payment (public, token-keyed like the two above). `payment` opens
+    # or reopens Razorpay Checkout for an order still Awaiting payment;
+    # `payment/verify` takes Checkout's success report and checks it against
+    # Razorpay before the order is Placed. Neither accepts an amount.
+    path("api/store/orders/<str:token>/payment", store.OrderPaymentView.as_view(), name="store-order-payment"),
+    path(
+        "api/store/orders/<str:token>/payment/verify",
+        store.OrderPaymentVerifyView.as_view(),
+        name="store-order-payment-verify",
+    ),
     # Where the rider is, and where the customer says they are waiting. Public
     # for the same reason the two routes above are: the tracking token is the
     # customer's only credential, and it is already enough to read this order's
@@ -221,6 +241,7 @@ urlpatterns = [
     # Separate from the status change because the two happen at different times
     # and only one of them moves stock.
     path("api/orders/<int:order_id>/restock", orders.OrderRestockView.as_view(), name="order-restock"),
+    path("api/orders/<int:order_id>/refund", orders.OrderRefundView.as_view(), name="order-refund"),
 
     # --- delivery / rider app --------------------------------------------
     # Literal path before the parameterised one. Not strictly required, since

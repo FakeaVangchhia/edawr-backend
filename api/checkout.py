@@ -268,6 +268,17 @@ def _place_order(data: dict, idempotency_key: str = "", *, customer=None) -> Ord
     # about the order as a whole and neither needs the catalogue.
     store = StoreSettings.load()
 
+    payment_method = data.get("payment_method", Order.COD)
+    online = payment_method == Order.ONLINE
+    # 0. Can we take the money the way they asked? Checked first because it is
+    #    a property of this deployment, not of the basket — and answered 503,
+    #    the same as a closed shop, rather than letting the order be created
+    #    and then failing to open a payment window for it.
+    if online:
+        from api.payments import ensure_enabled  # payments imports this module
+
+        ensure_enabled()
+
     # 1. Is the shop open? There were no opening hours and no kill switch at
     #    all, so a 03:00 order was accepted, promised in fifteen minutes, and
     #    left on a board nobody was watching.
@@ -346,8 +357,12 @@ def _place_order(data: dict, idempotency_key: str = "", *, customer=None) -> Ord
         # things -- see the note on the model field.
         customer_latitude=latitude,
         customer_longitude=longitude,
-        payment_method=data.get("payment_method", Order.COD),
-        status=Order.PLACED,
+        payment_method=payment_method,
+        # An online order exists from this moment so that its stock is held
+        # while the customer pays, but it is not an order the store should act
+        # on until the money is confirmed. `payments.confirm` moves it to
+        # Placed; `payments.expire_unpaid_orders` cancels it if nobody pays.
+        status=Order.AWAITING_PAYMENT if online else Order.PLACED,
         # Both snapshotted from the tier at this moment, so re-tuning that tier
         # later never rewrites what this customer was told. They are set here
         # rather than inside `charges.as_dict()` because that dict is the money
@@ -418,6 +433,14 @@ def cancel_order(order: Order, reason: str = "") -> Order:
     locked.save(update_fields=changed)
 
     _return_stock(locked)
+
+    # The customer's money goes back when the order does. After commit, so a
+    # rollback here never refunds an order that is still live, and never able
+    # to fail the cancellation — see `payments.refund_on_commit`.
+    from api.payments import refund_due, refund_on_commit
+
+    if refund_due(locked):
+        refund_on_commit(locked, reason=locked.cancellation_reason)
 
     logger.info(
         "order cancelled",

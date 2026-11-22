@@ -714,6 +714,7 @@ class OrderSerializer(serializers.ModelSerializer):
     minutes_remaining = serializers.IntegerField(read_only=True)
     is_late = serializers.BooleanField(read_only=True)
     fulfilment_minutes = serializers.IntegerField(read_only=True)
+    payment_status = serializers.CharField(read_only=True)
 
     class Meta:
         model = Order
@@ -732,6 +733,12 @@ class OrderSerializer(serializers.ModelSerializer):
             # and its rider. A customer who paid short does not need the app to
             # itemise it back at them, and one who paid in full learns nothing.
             "paid_at", "amount_collected", "collected_by",
+            # Online payment. The console needs the Razorpay ids to find a
+            # charge in the Razorpay dashboard when a customer rings, and
+            # `refund_error` to explain why a cancelled order still holds the
+            # customer's money (and offer the retry).
+            "payment_status", "razorpay_order_id", "razorpay_payment_id",
+            "razorpay_refund_id", "refunded_at", "refund_error",
             "delivery_type", "delivery_type_label",
             "promised_minutes", "promised_at", "minutes_remaining", "is_late",
             "fulfilment_minutes",
@@ -770,6 +777,11 @@ class OrderTrackingSerializer(serializers.ModelSerializer):
     is_late = serializers.BooleanField(read_only=True)
     rider = serializers.SerializerMethodField()
     can_cancel = serializers.SerializerMethodField()
+    # Enough for the tracking page to offer "Pay now" while the window is open
+    # and to say "refunded" afterwards. No Razorpay ids: the customer has them
+    # in their own receipt, and nothing on the page needs them.
+    payment_status = serializers.CharField(read_only=True)
+    payment_expires_at = serializers.DateTimeField(read_only=True, allow_null=True)
 
     class Meta:
         model = Order
@@ -779,7 +791,7 @@ class OrderTrackingSerializer(serializers.ModelSerializer):
             "customer_landmark", "delivery_notes",
             "status", "status_label", "cancellation_reason", "can_cancel",
             "items_total", "delivery_fee", "handling_fee", "grand_total",
-            "payment_method",
+            "payment_method", "payment_status", "payment_expires_at", "refunded_at",
             "delivery_type", "delivery_type_label",
             "promised_minutes", "promised_at", "minutes_remaining", "is_late",
             "created_at", "packed_at", "dispatched_at", "delivered_at",
@@ -898,6 +910,42 @@ class CheckoutSerializer(serializers.Serializer):
             attrs.get("customer_latitude"), attrs.get("customer_longitude")
         )
         return attrs
+
+
+class PaymentVerifySerializer(serializers.Serializer):
+    """What Razorpay Checkout's success handler hands the browser, verbatim.
+
+    No amount: the amount is read from Razorpay by `payments.confirm`, never
+    from the client.
+    """
+
+    razorpay_order_id = serializers.CharField(max_length=64)
+    razorpay_payment_id = serializers.CharField(max_length=64)
+    razorpay_signature = serializers.CharField(max_length=256)
+
+
+class PaymentPrefillSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    contact = serializers.CharField()
+
+
+class PaymentStartSerializer(serializers.Serializer):
+    """The options Razorpay Checkout is opened with. `amount` is in paise."""
+
+    provider = serializers.CharField()
+    key_id = serializers.CharField()
+    razorpay_order_id = serializers.CharField()
+    amount = serializers.IntegerField()
+    currency = serializers.CharField()
+    name = serializers.CharField()
+    description = serializers.CharField()
+    expires_at = serializers.DateTimeField(allow_null=True)
+    timeout = serializers.IntegerField()
+    prefill = PaymentPrefillSerializer()
+
+
+class RefundSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
 
 
 class CancelOrderSerializer(serializers.Serializer):
@@ -1247,6 +1295,11 @@ class StoreConfigSerializer(serializers.Serializer):
     delivery_radius_km = serializers.FloatField()
     store_latitude = serializers.FloatField()
     store_longitude = serializers.FloatField()
+
+    # Whether checkout will accept `payment_method="online"`. False until both
+    # Razorpay keys are configured, so a client never offers a method the
+    # server would refuse.
+    online_payments = serializers.BooleanField()
 
 
 class StoreSettingsSerializer(serializers.ModelSerializer):

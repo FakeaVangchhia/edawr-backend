@@ -360,6 +360,45 @@ looking at: `advance_status` deletes those the moment an order ends, so a row
 reaching the sweep means something moved an order to a terminal status without
 going through the state machine.
 
+## Online payment
+
+Razorpay, behind `api/payments.py`. Off until both API keys are set; cash on
+delivery works either way.
+
+1. **Keys.** Razorpay dashboard → Account & Settings → API Keys. Set
+   `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` on the service. Test-mode keys
+   (`rzp_test_…`) for any non-production environment, including your laptop —
+   live keys charge real cards. The app refuses to boot outside development
+   with only one of the two.
+2. **Migrate.** `0017_online_payment` adds nullable columns only and is safe on
+   live data, but it must run before the new code serves a checkout.
+3. **Webhook.** Dashboard → Settings → Webhooks → Add:
+   URL `https://<api-host>/api/payments/razorpay/webhook`, events
+   `payment.captured`, `payment.authorized` and `order.paid`, and a secret of
+   your choosing. Put the same secret in `RAZORPAY_WEBHOOK_SECRET`. Without it
+   the route answers 503 and a customer who closes the tab mid-payment waits
+   for the sweep (below) instead of being confirmed at once.
+4. **Capture.** Leave payment capture on *automatic* (the dashboard default).
+   Manual capture also works — `payments.confirm` captures an authorised
+   payment itself — but automatic is simpler.
+5. **Storefront CSP.** The storefront must allow `https://checkout.razorpay.com`
+   in `script-src` and `https://api.razorpay.com` in `frame-src`; see
+   `edawr-frontend/src/proxy.ts`.
+6. **Optional cron.** `manage.py expire_payments` every five minutes returns
+   stock held by abandoned payments. Checkout, the order board and the tracking
+   page already sweep lazily, so this only matters for a quiet store.
+
+**How to test end to end** with test keys: pay with UPI id `success@razorpay`
+(or `failure@razorpay`), or one of the domestic test cards on Razorpay's
+"Test Card Details" page with any future expiry and any CVV. Then check the order is `Placed` with `payment_status: "paid"`, cancel it
+from the console, and confirm a refund appears under Transactions → Refunds.
+
+**Refunds.** Cancelling a paid online order refunds it in full automatically.
+If Razorpay refuses, the order keeps `refund_error` and
+`POST /api/orders/{id}/refund` is the retry (either console role, audited). A
+failed delivery is *not* refunded automatically — that is the store's call, made
+with the same endpoint.
+
 ## Phone verification
 
 **Everything except the wire is built.** `POST /api/customer/phone/challenge`

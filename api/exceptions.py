@@ -137,3 +137,25 @@ def detail_exception_handler(exc, context):
 
     response.data = {"detail": _flatten(data), "errors": data}
     return response
+
+
+class PaymentGatewayError(APIException):
+    """Razorpay could not be reached or refused the call.
+
+    **502**, not 500 and not 400: the request was well-formed and this server
+    is healthy; the upstream it depends on was not. A client may retry.
+    """
+
+    status_code = 502
+    default_detail = "The payment provider could not be reached. Please try again."
+
+
+class PaymentsUnavailable(APIException):
+    """Online payment is not configured on this deployment.
+
+    **503**, the same answer `SMS_BACKEND=disabled` gives: a feature that is
+    switched off says so rather than pretending to work.
+    """
+
+    status_code = 503
+    default_detail = "Online payment is not available. Please choose cash on delivery."

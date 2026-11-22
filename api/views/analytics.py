@@ -84,15 +84,23 @@ def counted_orders(from_date: date, to_date: date):
     overstated by exactly the value of the failed drops.
     """
     start, end = span(from_date, to_date)
-    return Order.objects.filter(created_at__gte=start, created_at__lt=end).exclude(
+    # `sales()` also drops online checkouts still waiting for payment, which
+    # are not yet sales and may never be.
+    return Order.objects.sales().filter(created_at__gte=start, created_at__lt=end).exclude(
         status__in=(Order.CANCELLED, Order.FAILED)
     )
 
 
 def all_orders(from_date: date, to_date: date):
-    """Including cancellations — only the cancellation rate wants this."""
+    """Including cancellations — only the cancellation rate wants this.
+
+    Excluding abandoned online payments, which `payments` cancels when the
+    window closes: a customer who opened the card form and walked away did not
+    place an order, and counting them would make the cancellation rate measure
+    payment friction instead of the store.
+    """
     start, end = span(from_date, to_date)
-    return Order.objects.filter(created_at__gte=start, created_at__lt=end)
+    return Order.objects.sales().filter(created_at__gte=start, created_at__lt=end)
 
 
 def metric(value, previous) -> dict:
@@ -347,12 +355,19 @@ def collected_orders(from_date: date, to_date: date):
     Wednesday. Reconciling it against Tuesday would leave both days wrong and
     the rider arguing with a report.
 
-    Cancellations and failures cannot appear here regardless: `paid_at` is
-    stamped only on the move to Delivered.
+    Cancellations and failures cannot appear here regardless: for cash,
+    `paid_at` is stamped only on the move to Delivered.
+
+    **Cash only.** An online order also carries `paid_at` and
+    `amount_collected` — stamped when Razorpay confirmed it — but that money is
+    in the merchant account, not in a rider's pocket, and counting it here
+    would show every rider owing the till for card payments.
     """
     start, end = span(from_date, to_date)
     return (
-        Order.objects.filter(paid_at__gte=start, paid_at__lt=end)
+        Order.objects.filter(
+            payment_method=Order.COD, paid_at__gte=start, paid_at__lt=end
+        )
         .exclude(amount_collected__isnull=True)
         .select_related("delivery_boy")
     )

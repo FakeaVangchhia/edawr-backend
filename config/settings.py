@@ -497,6 +497,38 @@ OTP_TTL_SECONDS = env_int("OTP_TTL_SECONDS", 600)
 # scope below. Raising this without also tightening that would be theatre.
 OTP_CODE_DIGITS = env_int("OTP_CODE_DIGITS", 6)
 
+# --------------------------------------------------------------------------
+# Online payment (Razorpay)
+# --------------------------------------------------------------------------
+# Cash on delivery needs none of this and keeps working without it. Online
+# payment is offered only when both halves of the API key are present — the
+# storefront reads `online_payments` from /api/store/config, and checkout
+# refuses `payment_method="online"` with a 400 otherwise. See api/payments.py.
+#
+# `rzp_test_...` keys move no money and are what a development .env should
+# carry; `rzp_live_...` keys charge real cards. The key id is public (it is
+# handed to the browser to open Razorpay Checkout); the secret never leaves the
+# server.
+RAZORPAY_KEY_ID = env("RAZORPAY_KEY_ID")
+RAZORPAY_KEY_SECRET = env("RAZORPAY_KEY_SECRET")
+# A *separate* secret, typed into the dashboard when the webhook is created
+# (Settings -> Webhooks). Not the API secret. Without it the webhook route
+# answers 503 and the browser's verify call is the only path to "paid" — which
+# works, but loses the payment of a customer who closes the tab mid-redirect
+# until they reopen the tracking page.
+RAZORPAY_WEBHOOK_SECRET = env("RAZORPAY_WEBHOOK_SECRET")
+RAZORPAY_API_BASE = env("RAZORPAY_API_BASE", "https://api.razorpay.com/v1").rstrip("/")
+RAZORPAY_TIMEOUT_SECONDS = env_int("RAZORPAY_TIMEOUT_SECONDS", 15)
+ONLINE_PAYMENTS_ENABLED = bool(RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET)
+
+# How long an unpaid online order holds its stock. Checkout reserves the units
+# the moment the order is created — otherwise a customer could pay for the last
+# packet that someone else bought while the Razorpay window was open — so an
+# abandoned payment has to give them back. The checkout modal is told to close
+# a minute before this, and `payments.expire_unpaid_orders()` cancels and
+# restocks anything older.
+PAYMENT_WINDOW_MINUTES = env_int("PAYMENT_WINDOW_MINUTES", 15)
+
 # R2. The AWS_* spellings are read as a fallback because that is what the S3
 # API calls them and what the Cloudflare dashboard hands you.
 #
@@ -926,6 +958,18 @@ if TESTING:
     # the send inside the process, where it writes a log line and nothing
     # leaves the machine.
     SMS_BACKEND = "console"
+
+    # **Never the real gateway.** The development .env carries live Razorpay
+    # keys, and a test that created an order or a refund against them would be
+    # a real API call on the store's merchant account. These placeholders turn
+    # online payment *on* (so the code paths run) while `api/razorpay.py` is
+    # replaced with a stub in every test that reaches it; one that forgets the
+    # stub fails on authentication rather than touching the account.
+    RAZORPAY_KEY_ID = "rzp_test_suite"
+    RAZORPAY_KEY_SECRET = "suite-secret"
+    RAZORPAY_WEBHOOK_SECRET = "suite-webhook-secret"
+    RAZORPAY_API_BASE = "http://127.0.0.1:9/razorpay-is-stubbed-in-tests"
+    ONLINE_PAYMENTS_ENABLED = True
 
     # **Never the real cache, for the same reason.** `api/tests/base.py` calls
     # `cache.clear()` after every test so throttle counters do not leak between

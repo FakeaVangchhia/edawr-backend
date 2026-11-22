@@ -101,6 +101,16 @@ def check_production_safety() -> list[str]:
                 "configured; see 'Phone verification' in deployment.md."
             )
 
+        # Exactly one half of the Razorpay key is a typo, not a choice: online
+        # payment silently stays off and nobody notices until a customer asks
+        # why they cannot pay by UPI.
+        if bool(settings.RAZORPAY_KEY_ID) != bool(settings.RAZORPAY_KEY_SECRET):
+            problems.append(
+                "Only one of RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET is set, so "
+                "online payment is switched off. Set both (Razorpay dashboard -> "
+                "Account & Settings -> API Keys) or neither."
+            )
+
         if settings.UPLOAD_BACKEND == "r2":
             missing = [
                 name

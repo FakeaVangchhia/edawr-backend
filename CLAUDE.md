@@ -108,6 +108,8 @@ design rather than plumbing:
 | `api/models.py` | tables, and `Order.TRANSITIONS` / `advance_status()` |
 | `api/pricing.py` | **the only place money is computed** |
 | `api/checkout.py` | place / cancel / restock, transactionally |
+| `api/payments.py` | online payment: start, confirm, refund, expire |
+| `api/razorpay.py` | the wire to Razorpay — HTTP and signatures only |
 | `api/dispatch.py` | which riders may see an order, and auto-assign |
 | `api/authentication.py` | *who is this?* — never rejects |
 | `api/permissions.py` | *may they?* — rejects |
@@ -145,6 +147,8 @@ which views turn into a **409** — a conflict with the order's state, not a bad
 request.
 
 ```
+Awaiting payment → Placed               (online only; payments.confirm)
+       └──────────→ Cancelled           (abandoned / window closed)
 Placed → Packing → Ready → Dispatched → Delivered
    └────────┴────────┴──────────────────→ Cancelled
                 Ready → Packing           (bag reopened)
@@ -183,6 +187,45 @@ quantities only — and is deduped by a unique constraint on
 ordering is load-bearing: the dedupe read is *outside* the transaction, or every
 retry holds product locks while it looks; and the `IntegrityError` recovery is in
 the wrapper, because a rolled-back atomic block cannot run another query.
+
+### Online payment: the order exists before the money, and waits for it
+`payment_method="online"` creates the order as **`Awaiting payment`** with its
+stock already decremented — held, so the last unit cannot be sold to someone
+else while this customer types a card number. Nothing acts on it in that state:
+no staff or rider target includes `Placed`, the console's board and every
+analytics figure read through `Order.objects.sales()`, and the rider feed only
+ever shows `Ready`. `payments.confirm()` is the one route to `Placed`.
+
+**The browser is never trusted about money.** Checkout's response carries
+Razorpay Checkout options for a Razorpay order created for exactly
+`to_paise(grand_total)`; the browser reports back a payment id and signature,
+and `confirm` verifies the signature, **fetches the payment from Razorpay**, and
+refuses it unless the Razorpay order, currency and amount all match. The webhook
+(`/api/payments/razorpay/webhook`, HMAC over the raw body) and the expiry sweep
+converge on the same idempotent `confirm`. `razorpay_payment_id` is unique, so
+one payment settles one order.
+
+**Abandoned payments are cancelled, never silently kept.**
+`payments.expire_unpaid_orders()` cancels and restocks anything older than
+`PAYMENT_WINDOW_MINUTES`; with no background worker it runs lazily at checkout,
+on the staff order list and on the tracking page (plus `manage.py
+expire_payments` for a cron). It **asks Razorpay first** and confirms instead
+of cancelling if a payment was captured, so a lost verify call never loses a
+customer's money. Money arriving after cancellation is recorded and refunded.
+
+For an online order `paid_at` / `amount_collected` are stamped by `confirm` and
+`collected_by` stays NULL; `advance_status` stamps them on Delivered **only for
+cash**. The cash reconciliation filters `payment_method="cod"`, and the status
+view refuses `amount_collected` on an online order — a rider must never record
+cash for a card payment, or the customer is asked to pay twice.
+
+**Refunds.** `cancel_order` refunds a paid online order after commit
+(`payments.refund_on_commit`, never able to fail the cancel); a refusal is kept
+in `refund_error` and `POST /api/orders/{id}/refund` is the retry, idempotent on
+`refunded_at`. A failed delivery is not refunded automatically.
+
+**No third-party call under a row lock**, except `refund`, which holds one order
+row across the call on purpose: a double refund is worse than a slow request.
 
 ### Reaching Delivered records the cash
 `payment_method = "cod"` is an intention. `paid_at`, `amount_collected` and
@@ -533,7 +576,8 @@ place left to catch them.
 
 ## Known gaps
 
-Cash on delivery only — no gateway, and no refunds. No token revocation list (a
+No partial refunds (full only), and no reconciliation job against Razorpay
+settlements. No token revocation list (a
 leaked token is valid until it expires; deactivating the account is the
 revocation path and is immediate). No background worker, so no scheduled
 dispatch, no delivery-time analytics job, no email or SMS — though `render.yaml`
@@ -578,12 +622,10 @@ native runtime has no `apt-get`. Neon's point-in-time recovery is the backup, an
 the command still runs from a laptop against the production URL. See "Backups" in
 `deployment.md`.
 
-**No payment gateway, and this is a deliberate stop rather than a to-do.** Cash
-on delivery is the whole of it: `payment_method` is an intention and `paid_at` /
-`amount_collected` / `collected_by` are what happened, stamped by
-`advance_status` on the move to Delivered. A gateway needs a merchant account,
-webhook endpoints, reconciliation against those three columns and a refund path —
-every one of which is a money path that cannot be tested without the account, so
-none of it should be written speculatively. The seam, when it exists, is
-`payment_method` branching in `checkout.place_order` plus a webhook that writes
-`paid_at` the way the rider's Delivered move does today.
+**Online payment is built but only tested against a stub.** `api/payments.py`
+and `test_payments.py` cover the whole lifecycle against an in-memory fake of
+`api/razorpay.py`; settings under `TESTING` point the API base at a closed port
+so a test can never reach the merchant account. A real test-mode payment end to
+end, the webhook registration, and the storefront CSP are the steps in "Online
+payment" in `deployment.md`. The Expo customer app does not offer online payment
+yet — Razorpay's React Native SDK needs a native build, not Expo Go.

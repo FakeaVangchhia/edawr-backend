@@ -100,7 +100,12 @@ def _order_line(order: Order) -> str:
     """
     address = (order.customer_address or "").strip()
     where = address.splitlines()[0].strip() if address else ""
-    money = f"₹{order.grand_total} to collect"
+    # A paid-online order must not tell the rider to collect anything: the
+    # customer has already paid and would be asked twice at the door.
+    if order.payment_method == Order.ONLINE:
+        money = f"₹{order.grand_total} paid online, nothing to collect"
+    else:
+        money = f"₹{order.grand_total} to collect"
     return f"{where} — {money}" if where else money
 
 
