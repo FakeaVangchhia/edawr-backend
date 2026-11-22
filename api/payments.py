@@ -389,6 +389,20 @@ def expire_unpaid_orders(now=None) -> int:
     return expired
 
 
+def sweep_quietly() -> None:
+    """`expire_unpaid_orders` for the lazy call sites, never raising.
+
+    Checkout, the order board and the tracking page each sweep on the way
+    past. None of them is *about* the sweep, so a failure in it — Razorpay
+    answering garbage, a lock timeout — must cost a log line, not the
+    customer's checkout. Same contract as `api/audit.py`.
+    """
+    try:
+        expire_unpaid_orders()
+    except Exception:  # noqa: BLE001
+        logger.exception("lazy payment sweep failed")
+
+
 # --------------------------------------------------------------------------
 # Webhook
 # --------------------------------------------------------------------------

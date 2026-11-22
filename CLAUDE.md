@@ -627,5 +627,9 @@ and `test_payments.py` cover the whole lifecycle against an in-memory fake of
 `api/razorpay.py`; settings under `TESTING` point the API base at a closed port
 so a test can never reach the merchant account. A real test-mode payment end to
 end, the webhook registration, and the storefront CSP are the steps in "Online
-payment" in `deployment.md`. The Expo customer app does not offer online payment
-yet — Razorpay's React Native SDK needs a native build, not Expo Go.
+payment" in `deployment.md`. The Expo customer app pays by opening the
+storefront's `/order/<token>` page in the browser (Razorpay's React Native SDK
+would need a native build); its tracking screen picks up the result. A lazy
+sweep failure is logged and swallowed (`payments.sweep_quietly`), and a checkout
+whose Razorpay order could not be created releases its idempotency key so the
+retry is a fresh order.

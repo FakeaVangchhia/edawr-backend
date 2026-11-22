@@ -497,7 +497,7 @@ class CheckoutView(APIView):
         # Give back stock held by abandoned online payments before this basket
         # is checked against it. There is no background worker, and checkout is
         # the moment the held units matter.
-        payments.expire_unpaid_orders()
+        payments.sweep_quietly()
 
         try:
             order, created = place_order(
@@ -522,6 +522,11 @@ class CheckoutView(APIView):
                 payment = payments.start(order)
             except PaymentGatewayError:
                 cancel_order(order, "Payment could not be started")
+                # This attempt did not happen as far as the customer is
+                # concerned, so release its key: their retry with the same
+                # basket must create a fresh order, not be handed this
+                # cancelled one back as a successful replay.
+                Order.objects.filter(pk=order.pk).update(idempotency_key=None)
                 raise
 
         order = TRACKED_ORDERS.get(pk=order.pk)
@@ -611,7 +616,7 @@ class OrderTrackingView(APIView):
         # A customer watching an abandoned payment should see it end when the
         # window does, not whenever the next checkout happens to sweep.
         if order.payment_expires_at and order.payment_expires_at <= timezone.now():
-            payments.expire_unpaid_orders()
+            payments.sweep_quietly()
             order = get_tracked_order(token)
         return Response(OrderTrackingSerializer(order).data)
 

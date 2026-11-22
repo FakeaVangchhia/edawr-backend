@@ -105,7 +105,7 @@ class OrderListView(APIView):
     def get(self, request):
         """GET /api/orders — newest first, each with its items nested."""
         # The board is where held stock is most visible, so it sweeps too.
-        payments.expire_unpaid_orders()
+        payments.sweep_quietly()
 
         orders = ORDERS.order_by("-id")
 

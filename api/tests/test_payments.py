@@ -207,6 +207,25 @@ class OnlineCheckoutTests(PaymentTestBase):
         self.product.refresh_from_db()
         self.assertEqual(self.product.stock, 10)
 
+    def test_a_retry_after_the_gateway_failed_creates_a_fresh_order(self):
+        payload = self.checkout_payload(self.product, 1, payment_method="online")
+        self.gateway.fail.add("create_order")
+        first = self.client.post("/api/store/orders", payload, format="json", HTTP_IDEMPOTENCY_KEY="k-2")
+        self.assertEqual(first.status_code, 502)
+
+        self.gateway.fail.clear()
+        retry = self.client.post("/api/store/orders", payload, format="json", HTTP_IDEMPOTENCY_KEY="k-2")
+
+        self.assertEqual(retry.status_code, 201, retry.data)
+        self.assertEqual(retry.data["status"], Order.AWAITING_PAYMENT)
+        self.assertIn("payment", retry.data)
+        self.assertEqual(Order.objects.count(), 2)
+
+    def test_a_broken_sweep_does_not_break_checkout(self):
+        with mock.patch("api.payments.expire_unpaid_orders", side_effect=RuntimeError("boom")):
+            response = self.checkout_online()
+        self.assertEqual(response.status_code, 201, response.data)
+
     def test_idempotent_replay_reuses_the_razorpay_order(self):
         payload = self.checkout_payload(self.product, 1, payment_method="online")
         first = self.client.post("/api/store/orders", payload, format="json", HTTP_IDEMPOTENCY_KEY="k-1")
