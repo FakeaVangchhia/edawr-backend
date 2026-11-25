@@ -56,7 +56,7 @@ uv run manage.py migrate                 # create/update the schema
 uv run manage.py seed                    # sample data — DELETES ALL ROWS
 uv run manage.py runserver 8000          # 0.0.0.0:8000 to reach it from the phone
 uv run manage.py makemigrations          # after editing api/models.py
-uv run manage.py test                    # 640 tests, ~20s on Postgres
+uv run manage.py test                    # 738 tests, ~20s on a local Postgres
 uv run manage.py check --deploy          # before shipping
 ```
 
@@ -138,6 +138,15 @@ fee, no total, and the server reads none from it. `/api/store/quote` exists so
 the cart drawer can show the arithmetic that will actually charge the customer.
 DRF sets `COERCE_DECIMAL_TO_STRING = False` so money arrives as a JSON number —
 the clients display it, they never recompute it.
+
+**Cash carries a fee, and it is a choice-dependent line like the tier.**
+`pricing.cod_fee_for` adds `COD_FEE` (₹10) to a cash order, snapshotted as
+`Order.cod_fee` and inside `grand_total`, **only while
+`ONLINE_PAYMENTS_ENABLED`** — a surcharge on the only way to pay is a price
+rise, not a choice. The quote takes `payment_method` and defaults it to cash
+exactly as checkout does, so a client that never sends it is quoted what it
+is charged. `Basket` carries the method for the same reason it carries the
+tier: so nothing can price for UPI and store as cash.
 
 ### Order status is a state machine
 Legal moves are declared in `Order.TRANSITIONS` and enforced by

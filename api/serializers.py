@@ -724,7 +724,7 @@ class OrderSerializer(serializers.ModelSerializer):
             "customer_landmark", "delivery_notes",
             "customer_latitude", "customer_longitude",
             "status", "status_label", "cancellation_reason",
-            "items_total", "delivery_fee", "handling_fee", "grand_total",
+            "items_total", "delivery_fee", "handling_fee", "cod_fee", "grand_total",
             "payment_method",
             # What was actually collected, as opposed to what was owed. Staff-
             # facing only: these are on this serializer and deliberately not on
@@ -790,7 +790,7 @@ class OrderTrackingSerializer(serializers.ModelSerializer):
             "customer_name", "customer_phone", "customer_address",
             "customer_landmark", "delivery_notes",
             "status", "status_label", "cancellation_reason", "can_cancel",
-            "items_total", "delivery_fee", "handling_fee", "grand_total",
+            "items_total", "delivery_fee", "handling_fee", "cod_fee", "grand_total",
             "payment_method", "payment_status", "payment_expires_at", "refunded_at",
             "delivery_type", "delivery_type_label",
             "promised_minutes", "promised_at", "minutes_remaining", "is_late",
@@ -1300,6 +1300,10 @@ class StoreConfigSerializer(serializers.Serializer):
     # Razorpay keys are configured, so a client never offers a method the
     # server would refuse.
     online_payments = serializers.BooleanField()
+    # What choosing cash adds to the bill, for the label on the payment option.
+    # Display only: the total a customer pays still comes from the quote, which
+    # applies it in `api/pricing.py`. Zero while `online_payments` is false.
+    cod_fee = serializers.DecimalField(max_digits=10, decimal_places=2)
 
 
 class StoreSettingsSerializer(serializers.ModelSerializer):
@@ -1377,6 +1381,7 @@ class BasketQuoteSerializer(serializers.Serializer):
     items_total = serializers.DecimalField(max_digits=10, decimal_places=2)
     delivery_fee = serializers.DecimalField(max_digits=10, decimal_places=2)
     handling_fee = serializers.DecimalField(max_digits=10, decimal_places=2)
+    cod_fee = serializers.DecimalField(max_digits=10, decimal_places=2)
     grand_total = serializers.DecimalField(max_digits=10, decimal_places=2)
     free_delivery_shortfall = serializers.DecimalField(max_digits=10, decimal_places=2)
     meets_minimum = serializers.BooleanField()
@@ -1391,11 +1396,18 @@ class BasketQuoteSerializer(serializers.Serializer):
     # instead of silently showing one tier's ETA above another tier's total.
     delivery_type = serializers.CharField()
     promised_minutes = serializers.IntegerField()
+    # Echoed for the same reason: the confirm screen re-quotes when the
+    # customer switches between cash and UPI, and this is how it knows which
+    # of the two answers it is holding.
+    payment_method = serializers.CharField()
 
     @staticmethod
-    def build(items_total, charges, unavailable: list[dict], tier, lines=()) -> dict:
+    def build(
+        items_total, charges, unavailable: list[dict], tier, lines=(), payment_method="cod"
+    ) -> dict:
         return {
             **charges.as_dict(),
+            "payment_method": payment_method,
             "free_delivery_shortfall": free_delivery_shortfall(items_total),
             "meets_minimum": money(items_total) >= money(settings.MIN_ORDER_VALUE),
             "unavailable": unavailable,

@@ -234,6 +234,18 @@ class ConfigTests(APITestBase):
         self.assertEqual(response.data["promise_minutes"], default["promise_minutes"])
         self.assertMoney(response.data["delivery_fee"], str(default["fee"]))
 
+    def test_config_reports_the_cash_fee(self):
+        """For the label beside the cash option, before anything is quoted."""
+        self.as_anonymous()
+        response = self.client.get("/api/store/config")
+        self.assertMoney(response.data["cod_fee"], "10.00")
+
+    @override_settings(ONLINE_PAYMENTS_ENABLED=False)
+    def test_config_reports_no_cash_fee_when_cash_is_the_only_option(self):
+        self.as_anonymous()
+        response = self.client.get("/api/store/config")
+        self.assertMoney(response.data["cod_fee"], "0.00")
+
 
 class QuoteTests(APITestBase):
     def setUp(self):
@@ -276,6 +288,55 @@ class QuoteTests(APITestBase):
                 self.assertEqual(
                     quoted.data["promised_minutes"], placed.data["promised_minutes"]
                 )
+
+    def test_quote_prices_cash_with_its_fee_and_online_without(self):
+        items = [{"product_id": self.product.id, "quantity": 2}]
+
+        cash = self.client.post(
+            "/api/store/quote", {"items": items, "payment_method": "cod"}, format="json"
+        )
+        online = self.client.post(
+            "/api/store/quote", {"items": items, "payment_method": "online"}, format="json"
+        )
+
+        self.assertMoney(cash.data["cod_fee"], "10.00")
+        self.assertMoney(cash.data["grand_total"], "154.00")
+        self.assertEqual(cash.data["payment_method"], "cod")
+        self.assertMoney(online.data["cod_fee"], "0.00")
+        self.assertMoney(online.data["grand_total"], "144.00")
+        self.assertEqual(online.data["payment_method"], "online")
+
+    def test_quote_without_a_method_prices_cash_like_checkout_does(self):
+        """An older client that never sends the method is charged for cash at
+        checkout, so it must be quoted for cash too."""
+        items = [{"product_id": self.product.id, "quantity": 2}]
+
+        quoted = self.client.post("/api/store/quote", {"items": items}, format="json")
+        placed = self.client.post(
+            "/api/store/orders", self.checkout_payload(self.product, 2), format="json"
+        )
+
+        self.assertEqual(quoted.data["payment_method"], "cod")
+        self.assertMoney(quoted.data["cod_fee"], str(placed.data["cod_fee"]))
+        self.assertMoney(quoted.data["grand_total"], str(placed.data["grand_total"]))
+
+    def test_quote_rejects_a_payment_method_the_store_does_not_take(self):
+        response = self.client.post(
+            "/api/store/quote",
+            {
+                "items": [{"product_id": self.product.id, "quantity": 1}],
+                "payment_method": "barter",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_an_empty_quote_echoes_the_method(self):
+        response = self.client.post(
+            "/api/store/quote", {"items": [], "payment_method": "online"}, format="json"
+        )
+        self.assertEqual(response.data["payment_method"], "online")
+        self.assertMoney(response.data["cod_fee"], "0.00")
 
     def test_quote_prices_a_stale_saver_request_at_the_one_fee(self):
         items = [{"product_id": self.product.id, "quantity": 2}]

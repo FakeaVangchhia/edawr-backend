@@ -176,6 +176,26 @@ class OnlineCheckoutTests(PaymentTestBase):
         self.assertGreaterEqual(payment["timeout"], 60)
         self.assertEqual(response.data["payment_status"], "awaiting")
 
+    def test_online_orders_pay_no_cash_fee(self):
+        """And the Razorpay order is for the fee-free total, to the paisa."""
+        response = self.checkout_online(2)
+
+        order = Order.objects.get(pk=response.data["id"])
+        self.assertEqual(order.cod_fee, Decimal("0.00"))
+        # 200 items, free delivery from 199, 5 handling.
+        self.assertEqual(order.grand_total, Decimal("205.00"))
+        self.assertEqual(response.data["payment"]["amount"], 20500)
+
+    def test_online_quote_matches_online_checkout(self):
+        items = [{"product_id": self.product.id, "quantity": 2}]
+        self.as_anonymous()
+        quoted = self.client.post(
+            "/api/store/quote", {"items": items, "payment_method": "online"}, format="json"
+        )
+        placed = self.checkout_online(2)
+        self.assertMoney(quoted.data["grand_total"], str(placed.data["grand_total"]))
+        self.assertMoney(quoted.data["cod_fee"], "0.00")
+
     def test_cash_checkout_is_unchanged(self):
         order = self.place_order(self.product, 1)
         self.assertEqual(order.status, Order.PLACED)

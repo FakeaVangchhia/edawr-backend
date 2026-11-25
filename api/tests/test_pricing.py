@@ -4,7 +4,11 @@ from decimal import Decimal
 
 from django.test import SimpleTestCase, override_settings
 
+from api.models import Order
 from api.pricing import (
+    CASH,
+    ONLINE,
+    cod_fee_for,
     compute_charges,
     default_tier,
     delivery_tiers,
@@ -41,6 +45,10 @@ TIER_SETTINGS = dict(
     DEFAULT_DELIVERY_TYPE="instant",
     FREE_DELIVERY_ABOVE="199.00",
     HANDLING_FEE="5.00",
+    # These tests are about delivery and handling. The cash fee would add ten
+    # rupees to every figure below without testing anything new, so it is
+    # zeroed here and has `CashFeeTests` to itself.
+    COD_FEE="0.00",
 )
 
 
@@ -99,6 +107,67 @@ class ChargeTests(SimpleTestCase):
         self.assertEqual(free_delivery_shortfall(Decimal("150.00")), Decimal("49.00"))
         self.assertEqual(free_delivery_shortfall(Decimal("199.00")), Decimal("0.00"))
         self.assertEqual(free_delivery_shortfall(Decimal("250.00")), Decimal("0.00"))
+
+
+@override_settings(**{**TIER_SETTINGS, "COD_FEE": "10.00"}, ONLINE_PAYMENTS_ENABLED=True)
+class CashFeeTests(SimpleTestCase):
+    """Choosing cash costs `COD_FEE`, on its own line, only when UPI is offered."""
+
+    def test_spellings_match_the_model(self):
+        """pricing.py repeats the two payment words rather than importing the
+        model; if either side is renamed the fee silently stops applying."""
+        self.assertEqual(CASH, Order.COD)
+        self.assertEqual(ONLINE, Order.ONLINE)
+
+    def test_cash_adds_the_fee_as_its_own_line(self):
+        charges = compute_charges(Decimal("100.00"), "instant", CASH)
+        self.assertEqual(charges.cod_fee, Decimal("10.00"))
+        self.assertEqual(charges.delivery_fee, Decimal("15.00"))
+        self.assertEqual(charges.handling_fee, Decimal("5.00"))
+        self.assertEqual(charges.grand_total, Decimal("130.00"))
+
+    def test_online_pays_no_cash_fee(self):
+        charges = compute_charges(Decimal("100.00"), "instant", ONLINE)
+        self.assertEqual(charges.cod_fee, Decimal("0.00"))
+        self.assertEqual(charges.grand_total, Decimal("120.00"))
+
+    def test_no_method_is_priced_as_cash(self):
+        """Checkout defaults an omitted method to cash, so the quote must too —
+        or an older client is shown one total and charged another."""
+        self.assertEqual(
+            compute_charges(Decimal("100.00"), "instant").grand_total,
+            compute_charges(Decimal("100.00"), "instant", CASH).grand_total,
+        )
+
+    def test_free_delivery_does_not_waive_the_cash_fee(self):
+        """It is the price of a way of paying, not of the trip."""
+        charges = compute_charges(Decimal("250.00"), "instant", CASH)
+        self.assertEqual(charges.delivery_fee, Decimal("0.00"))
+        self.assertEqual(charges.cod_fee, Decimal("10.00"))
+        self.assertEqual(charges.grand_total, Decimal("265.00"))
+
+    def test_an_empty_basket_pays_no_cash_fee_either(self):
+        charges = compute_charges(Decimal("0.00"), "instant", CASH)
+        self.assertEqual(charges.cod_fee, Decimal("0.00"))
+        self.assertEqual(charges.grand_total, Decimal("0.00"))
+
+    @override_settings(ONLINE_PAYMENTS_ENABLED=False)
+    def test_no_surcharge_when_cash_is_the_only_way_to_pay(self):
+        """Without Razorpay keys there is nothing cheaper to choose, so a fee
+        on cash would just be a price rise."""
+        self.assertEqual(cod_fee_for(CASH), Decimal("0.00"))
+        charges = compute_charges(Decimal("100.00"), "instant", CASH)
+        self.assertEqual(charges.cod_fee, Decimal("0.00"))
+        self.assertEqual(charges.grand_total, Decimal("120.00"))
+
+    @override_settings(COD_FEE="7.125")
+    def test_the_fee_is_quantised_half_up(self):
+        self.assertEqual(cod_fee_for(CASH), Decimal("7.13"))
+
+    def test_the_fee_is_a_money_column_on_the_order(self):
+        """`as_dict` splats into `Order.objects.create`, so the key must match."""
+        self.assertIn("cod_fee", compute_charges(Decimal("100.00"), "instant", CASH).as_dict())
+        self.assertIn("cod_fee", {field.name for field in Order._meta.get_fields()})
 
 
 @override_settings(**TIER_SETTINGS)

@@ -53,6 +53,11 @@ SAFE = {
     # and leaving it out here would make every test in this file carry the
     # console-SMS problem.
     "SMS_BACKEND": "disabled",
+    # Live-mode Razorpay keys, which is what a store taking UPI runs.
+    # `settings.TESTING` sets a `rzp_test_` pair so the payment suite's code
+    # paths are on, and a test-mode key is itself refused in production.
+    "RAZORPAY_KEY_ID": "rzp_live_example",
+    "RAZORPAY_KEY_SECRET": "live-secret",
 }
 
 
@@ -188,6 +193,35 @@ class ProductionSafetyTests(SimpleTestCase):
         the failure is invisible from outside.
         """
         self.assertRefuses("SMS_BACKEND", SMS_BACKEND="console")
+
+    # --- payments: a misconfiguration that gives the stock away ------------
+    def test_razorpay_test_key_is_refused_in_production(self):
+        """Test mode on the live store is free groceries.
+
+        Razorpay's test mode accepts its published test cards and the
+        `success@razorpay` UPI id, and `payments.confirm` then sees a real,
+        captured, correctly sized payment — so the order is packed and
+        delivered against money that does not exist.
+        """
+        self.assertRefuses(
+            "test-mode key",
+            RAZORPAY_KEY_ID="rzp_test_abc",
+            RAZORPAY_KEY_SECRET="test-secret",
+        )
+
+    def test_razorpay_test_key_is_fine_on_staging(self):
+        """Only production is held to live keys; staging should use test ones."""
+        with settings_of(
+            ENVIRONMENT="staging",
+            RAZORPAY_KEY_ID="rzp_test_abc",
+            RAZORPAY_KEY_SECRET="test-secret",
+        ), self.env_secret_key():
+            self.assertEqual(check_production_safety(), [])
+
+    def test_cash_only_store_is_accepted(self):
+        """No keys at all is a supported state: cash on delivery only."""
+        with settings_of(RAZORPAY_KEY_ID="", RAZORPAY_KEY_SECRET=""), self.env_secret_key():
+            self.assertEqual(check_production_safety(), [])
 
     def test_unknown_upload_backend_is_refused(self):
         self.assertRefuses("is not a backend", UPLOAD_BACKEND="s3")

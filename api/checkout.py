@@ -89,6 +89,11 @@ class Basket:
     # no way to price a basket at one tier and store it as another.
     delivery_type: str = ""
 
+    # How it will be paid for, for the same reason: cash carries its own fee
+    # (`pricing.cod_fee_for`), so a basket priced for UPI and stored as cash
+    # would be a bill ten rupees short of what the rider asks for.
+    payment_method: str = Order.COD
+
     @property
     def items_total(self) -> Decimal:
         return money(sum((line.line_total for line in self.lines), ZERO))
@@ -99,11 +104,15 @@ class Basket:
 
     @property
     def charges(self) -> Charges:
-        return compute_charges(self.items_total, self.delivery_type)
+        return compute_charges(self.items_total, self.delivery_type, self.payment_method)
 
 
 def read_basket(
-    items: list[dict], *, lock: bool = False, delivery_type: str | None = None
+    items: list[dict],
+    *,
+    lock: bool = False,
+    delivery_type: str | None = None,
+    payment_method: str | None = None,
 ) -> Basket:
     """Resolve `[{product_id, quantity}]` against the catalogue.
 
@@ -172,12 +181,19 @@ def read_basket(
         lines=lines,
         unavailable=unavailable,
         delivery_type=resolve_tier(delivery_type).key,
+        payment_method=payment_method or Order.COD,
     )
 
 
-def quote(items: list[dict], delivery_type: str | None = None) -> tuple[Basket, Charges]:
-    """Price a basket without touching it. Used by the cart drawer."""
-    basket = read_basket(items, lock=False, delivery_type=delivery_type)
+def quote(
+    items: list[dict],
+    delivery_type: str | None = None,
+    payment_method: str | None = None,
+) -> tuple[Basket, Charges]:
+    """Price a basket without touching it. Used by the cart and the checkout."""
+    basket = read_basket(
+        items, lock=False, delivery_type=delivery_type, payment_method=payment_method
+    )
     return basket, basket.charges
 
 
@@ -311,7 +327,10 @@ def _place_order(data: dict, idempotency_key: str = "", *, customer=None) -> Ord
             )
 
     basket = read_basket(
-        data["items"], lock=True, delivery_type=data.get("delivery_type")
+        data["items"],
+        lock=True,
+        delivery_type=data.get("delivery_type"),
+        payment_method=payment_method,
     )
 
     # Raising rolls the transaction back, so the locks are released and nothing

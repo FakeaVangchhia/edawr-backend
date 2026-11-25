@@ -115,6 +115,9 @@ class Charges:
     delivery_fee: Decimal
     handling_fee: Decimal
     grand_total: Decimal
+    # Last and defaulted so a bill built before cash had a price still reads
+    # the same; `compute_charges` always sets it.
+    cod_fee: Decimal = ZERO
 
     def as_dict(self) -> dict[str, Decimal]:
         """The money columns of an Order, ready to splat into `create()`.
@@ -128,11 +131,41 @@ class Charges:
             "items_total": self.items_total,
             "delivery_fee": self.delivery_fee,
             "handling_fee": self.handling_fee,
+            "cod_fee": self.cod_fee,
             "grand_total": self.grand_total,
         }
 
 
-def compute_charges(items_total: Decimal, delivery_type: str | None = None) -> Charges:
+# The two ways to pay, spelled as `Order.PAYMENT_CHOICES` spells them. Repeated
+# here rather than imported because `api.models` is heavier than this module
+# needs, and `test_pricing` asserts the two spellings agree.
+CASH = "cod"
+ONLINE = "online"
+
+
+def cod_fee_for(payment_method: str | None) -> Decimal:
+    """What paying this way adds to the bill: `COD_FEE` for cash, else nothing.
+
+    **Nothing at all while online payment is switched off.** Then cash is the
+    only way to pay, and a surcharge on the only option is a price rise, not a
+    choice. Keyed on `ONLINE_PAYMENTS_ENABLED` rather than on a second setting
+    so the two cannot disagree: whenever checkout would refuse
+    `payment_method="online"`, cash costs the same as it always did.
+
+    `None` is cash, because that is what checkout defaults an omitted method
+    to — and a quote has to price exactly what checkout would charge for the
+    same request, or an older client is shown one total and charged another.
+    """
+    if (payment_method or CASH) != CASH or not settings.ONLINE_PAYMENTS_ENABLED:
+        return ZERO
+    return money(settings.COD_FEE)
+
+
+def compute_charges(
+    items_total: Decimal,
+    delivery_type: str | None = None,
+    payment_method: str | None = None,
+) -> Charges:
     """Turn a basket subtotal into the full bill.
 
     Delivery is free above `FREE_DELIVERY_ABOVE` — the lever that makes a
@@ -141,7 +174,9 @@ def compute_charges(items_total: Decimal, delivery_type: str | None = None) -> C
     it, the chosen tier's fee applies. The handling fee applies to every order
     and is what covers picking; it is shown as its own line rather than buried
     in product prices, because a fee a customer can see is a fee they do not
-    dispute later.
+    dispute later. The cash fee (see `cod_fee_for`) is a line of its own for
+    the same reason, and the free-delivery threshold does not waive it: it is
+    the price of a way of paying, not of the trip.
     """
     items_total = money(items_total)
     tier = resolve_tier(delivery_type)
@@ -150,18 +185,20 @@ def compute_charges(items_total: Decimal, delivery_type: str | None = None) -> C
         ZERO if items_total >= money(settings.FREE_DELIVERY_ABOVE) else tier.fee
     )
     handling_fee = money(settings.HANDLING_FEE)
+    cod_fee = cod_fee_for(payment_method)
 
     # An empty basket costs nothing. Charging a handling fee on a zero-item
     # order would be indefensible, and the checkout rejects it anyway — this is
     # belt and braces so no caller can construct that bill.
     if items_total <= ZERO:
-        return Charges(ZERO, ZERO, ZERO, ZERO)
+        return Charges(ZERO, ZERO, ZERO, ZERO, ZERO)
 
     return Charges(
         items_total=items_total,
         delivery_fee=delivery_fee,
         handling_fee=handling_fee,
-        grand_total=money(items_total + delivery_fee + handling_fee),
+        cod_fee=cod_fee,
+        grand_total=money(items_total + delivery_fee + handling_fee + cod_fee),
     )
 
 

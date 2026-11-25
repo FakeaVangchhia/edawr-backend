@@ -44,7 +44,7 @@ from api.models import (
     Suggestion,
 )
 from api.paging import read_page
-from api.pricing import default_tier, delivery_tiers, money, resolve_tier
+from api.pricing import cod_fee_for, default_tier, delivery_tiers, money, resolve_tier
 from api.serializers import (
     BasketQuoteSerializer,
     CancelOrderSerializer,
@@ -114,6 +114,11 @@ class StoreConfigView(APIView):
                     "store_latitude": store.store_latitude,
                     "store_longitude": store.store_longitude,
                     "online_payments": settings.ONLINE_PAYMENTS_ENABLED,
+                    # What choosing cash adds, so the payment step can say
+                    # "+₹10" beside the option before the customer picks it.
+                    # Zero whenever online payment is off: cash is then the
+                    # only way to pay and carries no surcharge.
+                    "cod_fee": cod_fee_for(Order.COD),
                 }
             ).data
         )
@@ -384,13 +389,19 @@ class BasketQuoteView(APIView):
 
         items = request.data.get("items")
         requested_tier = request.data.get("delivery_type")
+        # Optional, and cash when omitted — the same default checkout applies,
+        # so a client that never sends it is quoted the total it will be
+        # charged. The checkout's payment step sends it, because cash carries
+        # its own fee and the bill on the confirm screen must include it.
+        requested_method = request.data.get("payment_method")
 
         # An empty cart is a normal state, not an error — the drawer opens
         # before anything is in it. Answer with a zeroed bill rather than a 400
         # the UI would have to special-case. It still names a tier, so the
         # picker has something to render before the first item goes in.
         if not isinstance(items, list) or not items:
-            return Response(self._empty_quote(resolve_tier(requested_tier)))
+            method = Order.ONLINE if requested_method == Order.ONLINE else Order.COD
+            return Response(self._empty_quote(resolve_tier(requested_tier), method))
 
         # Reuse the checkout serializer's item rules (quantity caps, duplicate
         # merging) and its tier validation, without requiring the customer
@@ -406,12 +417,20 @@ class BasketQuoteView(APIView):
         }
         if requested_tier is not None:
             payload["delivery_type"] = requested_tier
+        # Through the serializer, so an unknown method is the same 400 checkout
+        # would give rather than a quietly cash-priced bill.
+        if requested_method is not None:
+            payload["payment_method"] = requested_method
 
         item_serializer = CheckoutSerializer(data=payload)
         item_serializer.is_valid(raise_exception=True)
         validated = item_serializer.validated_data
 
-        basket, charges = quote(validated["items"], validated.get("delivery_type"))
+        basket, charges = quote(
+            validated["items"],
+            validated.get("delivery_type"),
+            validated.get("payment_method"),
+        )
         return Response(
             BasketQuoteSerializer.build(
                 basket.items_total,
@@ -419,17 +438,20 @@ class BasketQuoteView(APIView):
                 basket.unavailable,
                 basket.tier,
                 basket.lines,
+                payment_method=basket.payment_method,
             )
         )
 
     @staticmethod
-    def _empty_quote(tier) -> dict:
+    def _empty_quote(tier, payment_method: str) -> dict:
         zero = money(0)
         return {
             "items_total": zero,
             "delivery_fee": zero,
             "handling_fee": zero,
+            "cod_fee": zero,
             "grand_total": zero,
+            "payment_method": payment_method,
             "free_delivery_shortfall": money(settings.FREE_DELIVERY_ABOVE),
             "meets_minimum": False,
             "unavailable": [],

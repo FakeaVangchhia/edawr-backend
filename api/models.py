@@ -677,6 +677,15 @@ class Order(models.Model):
     items_total = models.DecimalField(**MONEY, default=ZERO)
     delivery_fee = models.DecimalField(**MONEY, default=ZERO)
     handling_fee = models.DecimalField(**MONEY, default=ZERO)
+    # What choosing cash added (`settings.COD_FEE`), snapshotted like every
+    # other fee so re-pricing cash later never restates this bill. Zero for an
+    # online order, and for every order placed before cash had a price.
+    #
+    # `db_default` as well as `default`: the column is NOT NULL, and an API
+    # still running the previous release inserts orders without naming it. A
+    # database-side default lets the migration land before or after the deploy
+    # without failing a single checkout in between.
+    cod_fee = models.DecimalField(**MONEY, default=ZERO, db_default=ZERO)
     grand_total = models.DecimalField(**MONEY, default=ZERO)
     payment_method = models.CharField(max_length=32, choices=PAYMENT_CHOICES, default=COD)
 

@@ -297,7 +297,7 @@ class Command(BaseCommand):
         """
         tier = resolve_tier(delivery_type)
         items_total = money(sum(product.price * quantity for product, quantity in lines))
-        charges = compute_charges(items_total, tier.key)
+        charges = compute_charges(items_total, tier.key, Order.COD)
 
         order = Order.objects.create(
             customer_name=name,

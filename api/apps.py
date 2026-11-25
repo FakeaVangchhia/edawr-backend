@@ -111,6 +111,25 @@ def check_production_safety() -> list[str]:
                 "Account & Settings -> API Keys) or neither."
             )
 
+        # A test-mode key on the live store is not a harmless misconfiguration,
+        # it is free groceries: Razorpay's test mode accepts its published test
+        # cards and the `success@razorpay` UPI id, `payments.confirm` sees a
+        # genuinely captured payment for exactly the right amount, and the order
+        # moves to Placed and is packed and delivered — with no money anywhere.
+        # Only production is held to this; a staging deployment on test keys is
+        # the right setup.
+        if (
+            settings.ENVIRONMENT.lower() == "production"
+            and settings.RAZORPAY_KEY_ID.startswith("rzp_test_")
+        ):
+            problems.append(
+                "RAZORPAY_KEY_ID is a test-mode key (rzp_test_...) with "
+                "ENVIRONMENT=production. Test mode accepts Razorpay's published "
+                "test cards and UPI ids, so anyone could place a 'paid' order "
+                "that no money ever backs. Use the live key pair (rzp_live_...), "
+                "or remove both keys to take cash only."
+            )
+
         if settings.UPLOAD_BACKEND == "r2":
             missing = [
                 name
@@ -184,6 +203,25 @@ class ApiConfig(AppConfig):
 
         for warning in check_production_safety():
             print(f"\n  WARNING: {warning}\n")
+
+        # Said, not refused. Without the webhook a customer who pays and closes
+        # the tab before the browser's verify call lands is still confirmed —
+        # by the expiry sweep, which asks Razorpay before cancelling anything —
+        # but only when the window closes, so their order waits up to
+        # PAYMENT_WINDOW_MINUTES before the store sees it. Worth a line in the
+        # boot log of a live store; not worth refusing to take cash over.
+        if (
+            not settings.IS_DEVELOPMENT
+            and settings.ONLINE_PAYMENTS_ENABLED
+            and not settings.RAZORPAY_WEBHOOK_SECRET
+        ):
+            print(
+                "\n  WARNING: online payment is on but RAZORPAY_WEBHOOK_SECRET is "
+                "unset, so /api/payments/razorpay/webhook answers 503. Add the "
+                "webhook in the Razorpay dashboard (see 'Online payment' in "
+                "deployment.md) so a customer who closes the tab mid-payment is "
+                "confirmed at once rather than when the payment window closes.\n"
+            )
 
         # Best-effort, because `ready()` runs in every process that loads Django
         # — and not all of them can see the directory MEDIA_ROOT names. On

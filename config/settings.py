@@ -182,6 +182,19 @@ FREE_DELIVERY_ABOVE = env("FREE_DELIVERY_ABOVE", "199.00")
 HANDLING_FEE = env("HANDLING_FEE", "5.00")
 MIN_ORDER_VALUE = env("MIN_ORDER_VALUE", "49.00")
 
+# What choosing cash costs over paying online, as its own line on the bill.
+# Cash is the expensive way to be paid: the rider carries change, the till has
+# to be reconciled every night, and a cash order refused at the door is a whole
+# trip for nothing, where a prepaid one almost never is. Ten rupees is small
+# against even the ₹49 minimum basket and below the delivery charge, so it
+# nudges people towards UPI without making cash feel like a penalty.
+#
+# **Charged only while online payment is actually offered.** When the Razorpay
+# keys are missing, cash is the only way to pay, and a surcharge on the only
+# option is not a choice, it is a price rise. `api/pricing.py::cod_fee_for`
+# enforces that, so pulling the keys in an outage also drops the fee.
+COD_FEE = env("COD_FEE", "10.00")
+
 # --- delivery tiers -------------------------------------------------------
 # One speed and one delivery charge. There used to be a cheaper, slower "Saver"
 # tier as well; it was withdrawn, and `api/pricing.py::delivery_tiers` explains

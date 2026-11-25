@@ -47,7 +47,10 @@ class CheckoutTests(APITestBase):
         self.assertMoney(response.data["items_total"], "186.00")
         self.assertMoney(response.data["delivery_fee"], "15.00")
         self.assertMoney(response.data["handling_fee"], "5.00")
-        self.assertMoney(response.data["grand_total"], "206.00")
+        # A cash order (the default) while UPI is on offer pays the cash fee,
+        # on its own line — see `CashOnDeliveryFeeTests`.
+        self.assertMoney(response.data["cod_fee"], "10.00")
+        self.assertMoney(response.data["grand_total"], "216.00")
 
     def test_stock_is_decremented(self):
         self.client.post(URL, self.checkout_payload(self.product, 4), format="json")
@@ -100,7 +103,7 @@ class CheckoutTests(APITestBase):
         self.assertEqual(response.data["delivery_type"], Order.INSTANT)
         self.assertEqual(response.data["promised_minutes"], 15)
         self.assertMoney(response.data["delivery_fee"], "15.00")
-        self.assertMoney(response.data["grand_total"], "144.00")
+        self.assertMoney(response.data["grand_total"], "154.00")  # incl. ₹10 cash fee
 
         order = Order.objects.get(pk=response.data["id"])
         self.assertEqual(order.delivery_type, Order.INSTANT)
@@ -128,7 +131,8 @@ class CheckoutTests(APITestBase):
 
                 self.assertEqual(response.status_code, 201)
                 self.assertMoney(response.data["delivery_fee"], "0.00")
-                self.assertMoney(response.data["grand_total"], "255.00")
+                # The threshold waives delivery, never the ₹10 cash fee.
+                self.assertMoney(response.data["grand_total"], "265.00")
 
     # --- the client cannot name its own price ----------------------------
     def test_client_supplied_totals_are_ignored(self):
@@ -138,12 +142,13 @@ class CheckoutTests(APITestBase):
             "grand_total": "1.00",
             "delivery_fee": "0.00",
             "handling_fee": "0.00",
+            "cod_fee": "0.00",
         })
 
         response = self.client.post(URL, payload, format="json")
 
         self.assertEqual(response.status_code, 201)
-        self.assertMoney(response.data["grand_total"], "144.00")
+        self.assertMoney(response.data["grand_total"], "154.00")  # incl. ₹10 cash fee
 
     def test_client_cannot_choose_its_own_status(self):
         payload = self.checkout_payload(self.product, 2)
@@ -299,6 +304,56 @@ class CheckoutTests(APITestBase):
 
         response = self.client.post(URL, self.checkout_payload(self.product, 1), format="json")
         self.assertEqual(response.status_code, 429)
+
+
+class CashOnDeliveryFeeTests(APITestBase):
+    """Cash costs `COD_FEE` more than UPI, as a line of its own on the order."""
+
+    def setUp(self):
+        super().setUp()
+        self.product = self.make_product(price="62.00", stock=10)
+        self.as_anonymous()
+
+    def test_a_cash_order_records_the_fee_it_was_charged(self):
+        response = self.client.post(URL, self.checkout_payload(self.product, 2), format="json")
+
+        self.assertEqual(response.status_code, 201, response.data)
+        order = Order.objects.get(pk=response.data["id"])
+        self.assertEqual(order.payment_method, Order.COD)
+        self.assertEqual(order.cod_fee, Decimal("10.00"))
+        # 124 items + 15 delivery + 5 handling + 10 cash.
+        self.assertEqual(order.grand_total, Decimal("154.00"))
+        self.assertMoney(response.data["cod_fee"], "10.00")
+
+    def test_the_rider_collects_the_fee_with_the_rest(self):
+        """`amount_collected` defaults to `grand_total`, so the ten rupees is in
+        the till figure without anybody having to remember it."""
+        order = self.place_order(self.product, 2)
+        for status in (Order.PACKING, Order.READY, Order.DISPATCHED, Order.DELIVERED):
+            order.save(update_fields=order.advance_status(status))
+
+        order.refresh_from_db()
+        self.assertEqual(order.amount_collected, Decimal("154.00"))
+
+    @override_settings(COD_FEE="20.00")
+    def test_the_fee_comes_from_settings(self):
+        order = self.place_order(self.product, 2)
+        self.assertEqual(order.cod_fee, Decimal("20.00"))
+        self.assertEqual(order.grand_total, Decimal("164.00"))
+
+    @override_settings(ONLINE_PAYMENTS_ENABLED=False)
+    def test_no_fee_when_cash_is_the_only_option(self):
+        order = self.place_order(self.product, 2)
+        self.assertEqual(order.cod_fee, Decimal("0.00"))
+        self.assertEqual(order.grand_total, Decimal("144.00"))
+
+    def test_the_fee_is_snapshotted(self):
+        """Re-pricing cash later must not restate an existing bill."""
+        order = self.place_order(self.product, 2)
+        with override_settings(COD_FEE="25.00"):
+            response = self.client.get(f"/api/store/orders/{order.tracking_token}")
+        self.assertMoney(response.data["cod_fee"], "10.00")
+        self.assertMoney(response.data["grand_total"], "154.00")
 
 
 class CancellationTests(APITestBase):

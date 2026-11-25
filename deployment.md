@@ -369,9 +369,15 @@ delivery works either way.
    `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` on the service. Test-mode keys
    (`rzp_test_…`) for any non-production environment, including your laptop —
    live keys charge real cards. The app refuses to boot outside development
-   with only one of the two.
-2. **Migrate.** `0017_online_payment` adds nullable columns only and is safe on
-   live data, but it must run before the new code serves a checkout.
+   with only one of the two, and refuses `ENVIRONMENT=production` on a
+   `rzp_test_` key: test mode accepts Razorpay's published test cards and
+   `success@razorpay`, so on the live store it would hand out paid-looking
+   orders that no money backs.
+2. **Migrate.** `0017_online_payment` adds nullable columns only, and
+   `0018_order_cod_fee` adds one NOT NULL column with a database default (no
+   table rewrite, every existing order reads 0.00). Both are safe on live data
+   and in either order relative to the deploy: the previous release keeps
+   checking out against the new schema.
 3. **Webhook.** Dashboard → Settings → Webhooks → Add:
    URL `https://<api-host>/api/payments/razorpay/webhook`, events
    `payment.captured`, `payment.authorized` and `order.paid`, and a secret of
@@ -387,6 +393,23 @@ delivery works either way.
 6. **Optional cron.** `manage.py expire_payments` every five minutes returns
    stock held by abandoned payments. Checkout, the order board and the tracking
    page already sweep lazily, so this only matters for a quiet store.
+7. **Cash fee.** `COD_FEE` (default `10.00`) is added to a cash order as its
+   own line, `cod_fee`, and is part of `grand_total` — so of what the rider
+   collects and what the cash page reconciles. It applies **only while online
+   payment is on**: with no Razorpay keys cash is the only way to pay, and the
+   fee drops to zero by itself. `/api/store/config` reports it for the label on
+   the payment option; `/api/store/quote` takes `payment_method` and prices it.
+8. **Deploy the clients with it.** The storefront and the customer app show the
+   checkout as three steps (address → UPI or cash → confirm) and send
+   `payment_method` with every quote. An older client still works — an
+   omitted method is priced as cash both by the quote and by checkout, so what
+   it shows is what it charges — but it shows the fee only inside the total,
+   not as a line.
+
+**Boot log.** With online payment on and no `RAZORPAY_WEBHOOK_SECRET`, the
+service prints a warning at start-up rather than refusing: payments still
+confirm through the browser and the sweep, just later for a customer who
+closes the tab.
 
 **How to test end to end** with test keys: pay with UPI id `success@razorpay`
 (or `failure@razorpay`), or one of the domestic test cards on Razorpay's
