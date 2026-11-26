@@ -24,6 +24,7 @@ from api.views import (
     auth,
     categories,
     customer,
+    customers,
     delivery,
     meta,
     orders,
@@ -94,6 +95,22 @@ urlpatterns = [
         auth.CustomerPasswordView.as_view(),
         name="customer-password",
     ),
+    # (public) Getting back in without the old password. Public because the
+    # caller cannot sign in — that is the problem. `forgot` texts a code (503
+    # until an SMS provider exists) and says the same thing for every number;
+    # `reset` redeems a code from either route, texted or read out by an Admin.
+    # The attempt limit is a counter on the stored code, not these throttles:
+    # an IP is free to change and the code is not. See api/password_reset.py.
+    path(
+        "api/auth/customer/password/forgot",
+        auth.CustomerPasswordForgotView.as_view(),
+        name="customer-password-forgot",
+    ),
+    path(
+        "api/auth/customer/password/reset",
+        auth.CustomerPasswordResetView.as_view(),
+        name="customer-password-reset",
+    ),
 
     # --- customer account (signed in) -------------------------------------
     # The account's own data. No customer id appears in any of these paths:
@@ -147,6 +164,9 @@ urlpatterns = [
     # capped text field. See views/store.py.
     path("api/store/suggestions", store.SuggestionCreateView.as_view(), name="store-suggestions"),
     path("api/store/quote", store.BasketQuoteView.as_view(), name="store-quote"),
+    # Placing an order is the one route here that is NOT public: it needs a
+    # customer token (401 without one, which sends the clients to sign-in).
+    # Browsing, the basket and the quote stay open. See CheckoutView.
     path("api/store/orders", store.CheckoutView.as_view(), name="store-checkout"),
     path("api/store/orders/<str:token>", store.OrderTrackingView.as_view(), name="store-order-track"),
     path("api/store/orders/<str:token>/cancel", store.OrderCancelView.as_view(), name="store-order-cancel"),
@@ -213,6 +233,18 @@ urlpatterns = [
 
     # --- audit (ADMIN role only) ------------------------------------------
     path("api/audit", audit.AuditLogListView.as_view(), name="audit-list"),
+
+    # --- customer accounts (ADMIN role only) ------------------------------
+    # Find an account and issue a one-time password-reset code to read out.
+    # Admin-only because a code is a way into somebody's account handed over
+    # on the strength of a conversation; each one is audited. The issue
+    # response is the one place this API returns a live credential.
+    path("api/customers", customers.CustomerListView.as_view(), name="customer-list"),
+    path(
+        "api/customers/<int:customer_id>/password-reset",
+        customers.CustomerPasswordResetIssueView.as_view(),
+        name="customer-password-reset-issue",
+    ),
 
     # --- store settings (admin console, either role) ----------------------
     # Opening hours, the pause switch and the delivery radius. Either role, on

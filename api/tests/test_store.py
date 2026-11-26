@@ -267,6 +267,7 @@ class QuoteTests(APITestBase):
     def test_quote_matches_what_checkout_charges(self):
         """One pricing engine, not two — and one per tier would be two."""
         items = [{"product_id": self.product.id, "quantity": 3}]
+        self.as_customer(self.shopper())
 
         for tier in ("instant", "slow"):
             with self.subTest(delivery_type=tier):
@@ -310,6 +311,7 @@ class QuoteTests(APITestBase):
         """An older client that never sends the method is charged for cash at
         checkout, so it must be quoted for cash too."""
         items = [{"product_id": self.product.id, "quantity": 2}]
+        self.as_customer(self.shopper())
 
         quoted = self.client.post("/api/store/quote", {"items": items}, format="json")
         placed = self.client.post(

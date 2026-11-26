@@ -111,9 +111,11 @@ class PaymentTestBase(APITestBase):
         self.gateway = FakeRazorpay()
         self.gateway.install(self)
         self.product = self.make_product(price="100.00", stock=10)
+        # Checkout needs an account; tests that post directly rely on this.
+        self.as_customer(self.shopper())
 
     def checkout_online(self, quantity: int = 2, **overrides):
-        self.as_anonymous()
+        self.as_customer(self.shopper())
         return self.client.post(
             "/api/store/orders",
             self.checkout_payload(self.product, quantity, payment_method="online", **overrides),
@@ -203,7 +205,7 @@ class OnlineCheckoutTests(PaymentTestBase):
         self.assertEqual(self.gateway.orders, {})
 
     def test_cash_checkout_response_has_no_payment_block(self):
-        self.as_anonymous()
+        self.as_customer(self.shopper())
         response = self.client.post(
             "/api/store/orders", self.checkout_payload(self.product, 1), format="json"
         )

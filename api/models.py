@@ -298,6 +298,77 @@ class Customer(models.Model):
         return True
 
 
+class CustomerPasswordReset(models.Model):
+    """A one-time code that sets a new password without knowing the old one.
+
+    At most one per customer — issuing another replaces it — and deleted the
+    moment it is used, runs out of attempts, or is found expired. `api/
+    password_reset.py` owns every write; read its docstring before changing
+    this.
+
+    **Why this is a row when the phone-verification challenge is not.** The
+    OTP challenge in `api/otp.py` is stateless because its caller is signed
+    in: the `otp` throttle keys on the account, so ten guesses an hour is a
+    real attempt limit. A reset is redeemed by someone who is *not* signed in,
+    so the only throttle key is an IP address, and a script on rotating
+    addresses gets a fresh bucket each time. A counter on the code itself is
+    the one limit that follows the code rather than the caller. And a code the
+    shop reads out over the phone has no client-held token to sign, so there
+    is nothing to make stateless anyway.
+
+    A table of its own rather than columns on `Customer`, so the promise on
+    `Customer.phone_verified_at` — no stored challenge on that model — stays
+    true, and so a customer row is never also a live credential.
+
+    **The code itself is never stored**, only an HMAC of it under the server's
+    `SECRET_KEY` and bound to the customer id; see `password_reset.fingerprint`.
+    """
+
+    STAFF = "staff"
+    SMS = "sms"
+    CHANNEL_CHOICES = [(STAFF, "Issued at the shop"), (SMS, "Sent by SMS")]
+
+    customer = models.OneToOneField(
+        Customer,
+        on_delete=models.CASCADE,
+        related_name="password_reset",
+        db_column="customer_id",
+    )
+    code_hash = models.CharField(max_length=64)
+
+    # Which route the code took, and it matters after redemption: a code that
+    # arrived by SMS proves the customer holds the SIM, so redeeming it stamps
+    # `phone_verified_at`. A code read out by staff proves only that somebody
+    # convinced the shop, and must never unlock the unclaimed orders a verified
+    # number can see.
+    channel = models.CharField(max_length=8, choices=CHANNEL_CHOICES)
+
+    # Who at the shop issued it. NULL for an SMS code, and SET_NULL so removing
+    # a console account does not erase the reset; the AuditLog row keeps the
+    # name either way.
+    issued_by = models.ForeignKey(
+        AdminUser,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        db_column="issued_by_id",
+    )
+
+    attempts = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "customer_password_resets"
+
+    def __str__(self) -> str:
+        return f"Password reset for customer #{self.customer_id} ({self.channel})"
+
+    def is_live(self, now: datetime | None = None) -> bool:
+        return self.expires_at > (now or timezone.now())
+
+
 class Category(models.Model):
     # Re-exported so `Category.ACTIVE` keeps working alongside `Product.ACTIVE`.
     ACTIVE = ACTIVE

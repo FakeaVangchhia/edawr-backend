@@ -50,6 +50,11 @@ RIDER_PIN = "4813"
 # not be set through the API would be testing a state the app cannot reach.
 CUSTOMER_PHONE = "+919000000101"
 CUSTOMER_PASSWORD = "basket-of-milk-7"
+# The account `place_order` checks out as, since checkout needs one. A number of
+# its own so it never collides with the account a test builds on CUSTOMER_PHONE
+# — and never coincides with the order's `customer_phone` (9812345678), so a test
+# about matching orders by number is not matching them by accident.
+SHOPPER_PHONE = "+919000000199"
 
 
 class APIFixtures:
@@ -282,21 +287,52 @@ class APIFixtures:
             payload.pop("customer_longitude", None)
         return payload
 
-    def place_order(self, product: Product, quantity: int = 2, **overrides) -> Order:
+    def shopper(self) -> Customer:
+        """The account `place_order` buys as, created on first use."""
+        existing = Customer.objects.filter(phone=SHOPPER_PHONE).first()
+        return existing or self.make_customer(phone=SHOPPER_PHONE, name="Shopper")
+
+    def place_order(
+        self,
+        product: Product,
+        quantity: int = 2,
+        *,
+        customer: Customer | None = None,
+        **overrides,
+    ) -> Order:
         """Create an order through the real checkout endpoint.
 
         Going through HTTP rather than the ORM keeps the fixture honest: an
         order built by hand can hold a combination of fields checkout would
         never produce, and then a test passes against data that cannot exist.
+
+        Checkout needs a customer token, so this signs in — as `customer` when
+        given, else the shared `shopper()` — and **leaves the client anonymous
+        afterwards**, which is the state every caller of this fixture was
+        written against. For an order with no account (a guest order from
+        before sign-in was required), use `guest_order`.
         """
-        self.as_anonymous()
+        self.as_customer(customer or self.shopper())
         response = self.client.post(
             "/api/store/orders",
             self.checkout_payload(product, quantity, **overrides),
             format="json",
         )
+        self.as_anonymous()
         assert response.status_code == 201, response.data
         return Order.objects.get(pk=response.data["id"])
+
+    def guest_order(self, product: Product, quantity: int = 2, **overrides) -> Order:
+        """An order belonging to no account — what checkout produced before an
+        account was required, and what still sits in the table from then.
+
+        Placed through the endpoint like any other, then detached, so every
+        field but `customer` is one checkout really writes.
+        """
+        order = self.place_order(product, quantity, **overrides)
+        Order.objects.filter(pk=order.pk).update(customer=None)
+        order.refresh_from_db()
+        return order
 
     def advance(self, order: Order, *statuses: str) -> Order:
         """Walk an order through the state machine without going via HTTP."""

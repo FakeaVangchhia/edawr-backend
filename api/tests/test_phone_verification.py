@@ -220,7 +220,7 @@ class VerificationUnlocksHistoryTests(APITestBase):
         product = self.make_product(price="62.00", stock=50)
         # An order placed as a guest, carrying this customer's number and
         # belonging to no account — the case `visible_orders` rule 2 covers.
-        order = self.place_order(product, 1, customer_phone=CUSTOMER_PHONE)
+        order = self.guest_order(product, 1, customer_phone=CUSTOMER_PHONE)
         customer = self.make_customer(phone=CUSTOMER_PHONE, verified=False)
         self.as_customer(customer)
 

@@ -32,6 +32,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from api import password_reset, sms
 from api.models import AdminUser, Customer, Order, User
 from api.permissions import CustomerAPIView, IsAdmin, IsRider
 from api.security import (
@@ -46,6 +47,8 @@ from api.security import (
 )
 from api.serializers import (
     CustomerLoginSerializer,
+    CustomerPasswordForgotSerializer,
+    CustomerPasswordResetSerializer,
     CustomerPasswordSerializer,
     CustomerProfileSerializer,
     CustomerSerializer,
@@ -548,6 +551,95 @@ class CustomerPasswordView(CustomerAPIView):
         # this re-read every request made with the token we are about to hand
         # back fails its `ver` comparison — an immediate, total sign-out.
         customer.refresh_from_db()
+        password_reset.clear(customer)
 
         logger.info("customer password changed", extra={"customer_id": customer.pk})
+        return _customer_token_response(customer)
+
+
+class CustomerPasswordForgotView(APIView):
+    """POST /api/auth/customer/password/forgot — text me a reset code.
+
+    Public, because the person asking cannot sign in; that is the problem being
+    solved. **Always 202 with the same body** once a provider exists, whether
+    or not the number has an account — see `password_reset.request_by_sms` for
+    the three silent reasons not to send. (Sign-up's 409 already tells a
+    stranger whether a number is registered, so this is not the only door; it
+    is simply no reason to open a second one.)
+
+    **503 while no SMS provider is configured**, which is every deployment
+    today, with a sentence that sends the customer to the shop. The clients
+    read `password_reset_by_sms` from `/api/store/config` and normally never
+    call this in that state.
+
+    The `otp` scope, keyed by IP here because nobody is signed in: every
+    request can make a phone buzz and costs the shop a text, so it shares the
+    tight budget of the other endpoint that sends one. The per-account hourly
+    cap inside `request_by_sms` covers the caller who rotates addresses.
+    """
+
+    throttle_scope = "otp"
+
+    @extend_schema(request=CustomerPasswordForgotSerializer, responses={202: None, 503: None})
+    def post(self, request):
+        serializer = CustomerPasswordForgotSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            password_reset.request_by_sms(serializer.validated_data["phone"])
+        except sms.SmsNotConfigured:
+            return Response(
+                {
+                    "detail": (
+                        "We cannot text reset codes yet. Ask at the shop and we "
+                        "will give you one."
+                    )
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        return Response(
+            {
+                "detail": "If this number has an account, a code is on its way.",
+                "expires_in": settings.OTP_TTL_SECONDS,
+            },
+            status=status.HTTP_202_ACCEPTED,
+        )
+
+
+class CustomerPasswordResetView(APIView):
+    """POST /api/auth/customer/password/reset — phone, code, new password.
+
+    Redeems a code from either route — read out at the shop or texted — and
+    answers exactly as sign-in does, with a session, because a customer who has
+    just proved who they are should not then be sent to a login form to type
+    the password a second time.
+
+    Every device signed in under the old password is signed out by the same
+    `token_version` bump a password change makes. One message for every
+    failure; see `password_reset.InvalidResetCode`.
+
+    `customer_auth` scope like sign-in, keyed by IP. That is not the attempt
+    limit here — `PASSWORD_RESET_MAX_ATTEMPTS` on the stored code is, because
+    an IP is free to change and the code is not.
+    """
+
+    throttle_scope = "customer_auth"
+
+    @extend_schema(
+        request=CustomerPasswordResetSerializer, responses=CustomerTokenResponseSerializer
+    )
+    def post(self, request):
+        serializer = CustomerPasswordResetSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        try:
+            customer = password_reset.redeem(data["phone"], data["code"], data["new_password"])
+        except password_reset.InvalidResetCode:
+            return Response(
+                {"detail": "That code is wrong or has expired. Ask for a new one."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         return _customer_token_response(customer)

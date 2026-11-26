@@ -44,7 +44,10 @@ class IsOwnerAdmin(permissions.BasePermission):
     The split is the whole point of two roles: a Manager runs the store — every
     product, order, rider, price and setting — while an Admin additionally
     decides *who runs the store*, and can read the record of what they did. So
-    exactly two surfaces sit behind this class: `/api/admins` and `/api/audit`.
+    three surfaces sit behind this class: `/api/admins`, `/api/audit`, and
+    `/api/customers` — the last because issuing a password-reset code hands
+    someone a way into a customer's account, which is the decision most worth
+    keeping away from whoever happens to answer the phone.
 
     **The role is read from the row, not from the token.** `request.user` was
     loaded by `AdminJWTAuthentication.resolve()` on this request, so demoting an

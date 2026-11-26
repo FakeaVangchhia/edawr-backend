@@ -1,4 +1,4 @@
-"""Checkout: the one public endpoint that writes rows and moves stock."""
+"""Checkout: the endpoint that writes rows and moves stock — signed-in customers only."""
 
 from decimal import Decimal
 from unittest.mock import patch
@@ -30,10 +30,10 @@ class CheckoutTests(APITestBase):
     def setUp(self):
         super().setUp()
         self.product = self.make_product(price="62.00", mrp="66.00", stock=10)
-        self.as_anonymous()
+        self.as_customer(self.shopper())
 
     # --- the happy path --------------------------------------------------
-    def test_places_an_order_without_any_credentials(self):
+    def test_a_signed_in_customer_places_an_order(self):
         response = self.client.post(URL, self.checkout_payload(self.product, 2), format="json")
 
         self.assertEqual(response.status_code, 201)
@@ -312,7 +312,7 @@ class CashOnDeliveryFeeTests(APITestBase):
     def setUp(self):
         super().setUp()
         self.product = self.make_product(price="62.00", stock=10)
-        self.as_anonymous()
+        self.as_customer(self.shopper())
 
     def test_a_cash_order_records_the_fee_it_was_charged(self):
         response = self.client.post(URL, self.checkout_payload(self.product, 2), format="json")
@@ -435,20 +435,21 @@ class CheckoutAccountLinkTests(APITestBase):
         super().setUp()
         self.product = self.make_product(price="62.00", stock=20)
 
-    def test_a_guest_checkout_still_leaves_the_order_unowned(self):
-        """The regression guard for the path that carries the money.
+    def test_checkout_without_an_account_is_refused(self):
+        """The regression guard for "no purchase without signing in".
 
-        Guest checkout is the main path here, not a fallback, and every order
-        placed before accounts existed is one of these. If this ever fails,
-        something has started requiring an account to buy groceries.
+        401, not 403: no credentials means "I don't know who you are", which is
+        the answer that sends both clients to their sign-in screen. Nothing is
+        written and no stock moves — the refusal happens before the view runs.
         """
         self.as_anonymous()
 
         response = self.client.post(URL, self.checkout_payload(self.product, 2), format="json")
 
-        self.assertEqual(response.status_code, 201)
-        order = Order.objects.get(pk=response.data["id"])
-        self.assertIsNone(order.customer_id)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(Order.objects.count(), 0)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock, 20)
 
     def test_a_signed_in_checkout_links_the_order(self):
         customer = self.as_customer()
@@ -477,50 +478,55 @@ class CheckoutAccountLinkTests(APITestBase):
         self.assertEqual(order.customer_name, "Someone Else")
         self.assertEqual(order.customer_phone, "+919000000888")
 
-    def test_a_staff_token_does_not_take_ownership_of_an_order(self):
-        """Checkout is public, so an admin or rider token reaches it too.
+    def test_a_staff_token_cannot_place_an_order(self):
+        """A valid token of the wrong kind is 403, the project-wide rule.
 
-        Neither should end up owning the order — hence `isinstance`, rather
-        than a truthiness check on request.user.
+        Not 401: an admin trying the storefront is perfectly well known and
+        must not be signed out of the console for it.
         """
         self.as_admin()
         admin_order = self.client.post(URL, self.checkout_payload(self.product, 1), format="json")
-        self.assertEqual(admin_order.status_code, 201)
-        self.assertIsNone(Order.objects.get(pk=admin_order.data["id"]).customer_id)
+        self.assertEqual(admin_order.status_code, 403)
 
         self.as_rider()
         rider_order = self.client.post(URL, self.checkout_payload(self.product, 1), format="json")
-        self.assertEqual(rider_order.status_code, 201)
-        self.assertIsNone(Order.objects.get(pk=rider_order.data["id"]).customer_id)
+        self.assertEqual(rider_order.status_code, 403)
 
-    def test_a_replay_does_not_change_who_owns_the_order(self):
-        """A replay created nothing, so it changes nothing.
+        self.assertEqual(Order.objects.count(), 0)
 
-        The one way to reach this is to sign in between a checkout POST and its
-        own retry. The honest answer is that the attempt already happened —
-        "upgrading" the stored order on a replay would make 200-not-201 a lie.
-        """
+    def test_a_deactivated_account_cannot_place_an_order(self):
+        customer = self.make_customer()
+        self.as_customer(customer)
+        Customer.objects.filter(pk=customer.pk).update(is_active=False)
+
+        response = self.client.post(URL, self.checkout_payload(self.product, 1), format="json")
+
+        self.assertIn(response.status_code, (401, 403))
+        self.assertEqual(Order.objects.count(), 0)
+
+    def test_a_refused_attempt_does_not_use_up_its_idempotency_key(self):
+        """Somebody who taps "Place order" signed out, signs in, and retries
+        with the same key must get a fresh order — not a 200 replay of an
+        attempt that never happened."""
         self.as_anonymous()
-        first = self.client.post(
+        refused = self.client.post(
             URL,
             self.checkout_payload(self.product, 1),
             format="json",
             HTTP_IDEMPOTENCY_KEY="signed-in-halfway-through",
         )
-        self.assertEqual(first.status_code, 201)
+        self.assertEqual(refused.status_code, 401)
 
-        self.as_customer()
-        replay = self.client.post(
+        customer = self.as_customer()
+        placed = self.client.post(
             URL,
             self.checkout_payload(self.product, 1),
             format="json",
             HTTP_IDEMPOTENCY_KEY="signed-in-halfway-through",
         )
 
-        self.assertEqual(replay.status_code, 200)
-        self.assertEqual(replay.data["id"], first.data["id"])
-        self.assertEqual(Order.objects.count(), 1)
-        self.assertIsNone(Order.objects.get(pk=first.data["id"]).customer_id)
+        self.assertEqual(placed.status_code, 201)
+        self.assertEqual(Order.objects.get().customer_id, customer.pk)
 
     def test_a_signed_in_retry_is_still_deduplicated(self):
         """The dedupe read must not gain a `customer` term.
@@ -544,12 +550,11 @@ class CheckoutAccountLinkTests(APITestBase):
         self.assertEqual(Order.objects.count(), 1)
 
     def test_an_expired_customer_token_fails_the_checkout_outright(self):
-        """Documented, because it is surprising and the client works around it.
+        """A signed-out session is a signed-out customer: 401, nothing placed.
 
-        Authentication runs before permission, so a present-but-invalid token
-        is rejected before the view is reached — on a *public* endpoint. The
-        storefront's `placeOrder` catches the 401, clears the session and
-        retries with no header, reusing the same idempotency key.
+        The clients clear the stored session on a 401 and send the customer to
+        sign in, then back to checkout. They no longer retry as a guest — there
+        is no guest checkout to fall back to.
         """
         customer = self.make_customer()
         self.as_customer(customer)

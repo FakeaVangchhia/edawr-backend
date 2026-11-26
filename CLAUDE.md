@@ -344,13 +344,18 @@ that changes hands at shift change must belong to whoever signed in last, or one
 order buzzes two riders. Notifications carry the address and the amount only —
 they render on a lock screen, so the customer's name and number stay in the app.
 
-### A customer account is optional, and an unverified one sees less
+### Buying needs an account, and an unverified one sees less
 `Customer` is the third identity table (`AdminUser`, `User`, `Customer`), keyed
-on the phone number `normalise_phone` already produces at checkout. **Guest
-checkout is unchanged and is still the main path** — `Order.customer` is
-nullable, and no token means no account. The customer comes from the token and
-never from the body, exactly as the rider does; no customer id appears in any
-path under `/api/customer/`.
+on the phone number `normalise_phone` already produces at checkout. **Checkout
+requires a customer token** (`CheckoutView.permission_classes = [IsCustomer]`):
+no token is **401**, which sends both clients to sign-in and back; a staff token
+is 403. Browsing, the basket and `/api/store/quote` stay public. Guest checkout
+was the main path until the shop chose otherwise, so `Order.customer` stays
+nullable — every order placed before then has none, and tracking, claiming and
+`visible_orders` still serve them. The customer comes from the token and never
+from the body, exactly as the rider does; no customer id appears in any path
+under `/api/customer/`. Tests place orders through `place_order` (signs in as a
+shared `shopper()`) or `guest_order` (the same, detached, for the old rows).
 
 `phone_verified_at` is the seam the design hangs on. Setting a password proves
 someone *knows* a number, not that they hold the SIM, so
@@ -377,6 +382,19 @@ What is still missing is only the wire: `api/sms.py` has `console` and
 DLT registration before an operator will deliver it. `disabled` answers 503
 rather than a silent 200, and `check_production_safety()` refuses to boot on
 `console`. See "Phone verification" in `deployment.md`.
+
+**A forgotten password is reset with a one-time code, from either of two
+routes** (`api/password_reset.py`). An Admin issues one from the console
+(`POST /api/customers/<id>/password-reset`) and reads it out; or, once an SMS
+provider exists, `POST /api/auth/customer/password/forgot` texts one. Both are
+redeemed at `POST /api/auth/customer/password/reset`, which bumps
+`token_version` and answers with a session. Unlike the OTP challenge, **a reset
+code is a row** (`customer_password_resets`, HMAC only, never the code): the
+redeemer is anonymous, so an IP-keyed throttle is no attempt limit, and the
+counter on the row is — `PASSWORD_RESET_MAX_ATTEMPTS` wrong guesses delete it.
+The counter must commit on a failed request, so `redeem` raises only after its
+`atomic()` block. **Only an SMS code stamps `phone_verified_at`**; a staff code
+proves somebody convinced the shop, not that they hold the SIM.
 
 The escape hatch is the tracking token: `POST /api/customer/orders/claim`, and
 `claim_token` on signup, link one order the caller can prove they hold.
@@ -429,7 +447,9 @@ checkout and tracking limits become decoration.
 ### Two console roles, decided by the row and never by the token
 `AdminUser.role` is `admin` or `manager`. A **Manager** runs the store: products,
 categories, orders, riders, prices, settings, every figure in analytics. An
-**Admin** adds exactly two things — `/api/admins` and `/api/audit`.
+**Admin** adds three things — `/api/admins`, `/api/audit`, and `/api/customers`
+(finding a shopper's account and issuing a password-reset code for it, which
+hands someone a way into that account on the strength of a phone call).
 
 - `IsAdmin` means "an active AdminUser", i.e. either role. `IsOwnerAdmin` is the
   Admin-only guard. **Do not change `IsAdmin`.**
@@ -624,7 +644,9 @@ exist is a provider, because sending to an Indian number needs DLT registration
 first. `SMS_BACKEND=disabled` is the default and answers **503** rather than a
 silent 200, so `Customer.phone_verified_at` stays null and an unverified account
 still sees only the orders placed while signed in to it. "Phone verification" in
-`deployment.md` lists the four steps that finish it.
+`deployment.md` lists the four steps that finish it. The same provider switches
+on "Forgot password?" by SMS; until then a password reset goes through an Admin
+at the shop, which works today.
 
 **`manage.py backup_database` cannot run on Render**: it needs `pg_dump`, and the
 native runtime has no `apt-get`. Neon's point-in-time recovery is the backup, and

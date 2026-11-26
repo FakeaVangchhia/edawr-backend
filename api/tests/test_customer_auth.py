@@ -340,7 +340,7 @@ class SignupClaimTests(APITestBase):
         The tracking token is the evidence — the same possession that already
         lets the public tracking endpoint show a name and an address.
         """
-        order = self.place_order(self.product, 1)
+        order = self.guest_order(self.product, 1)
 
         response = self.client.post(
             SIGNUP,
@@ -357,7 +357,7 @@ class SignupClaimTests(APITestBase):
         self.assertEqual(order.customer_id, response.data["customer"]["id"])
 
     def test_an_order_already_owned_cannot_be_taken(self):
-        order = self.place_order(self.product, 1)
+        order = self.guest_order(self.product, 1)
         owner = self.make_customer(phone="+919000000501")
         Order.objects.filter(pk=order.pk).update(customer=owner)
 
@@ -390,7 +390,7 @@ class SignupClaimTests(APITestBase):
         self.assertEqual(response.status_code, 201)
 
     def test_signup_without_a_claim_token_links_nothing(self):
-        order = self.place_order(self.product, 1)
+        order = self.guest_order(self.product, 1)
 
         self.client.post(
             SIGNUP, {"phone": "9812345678", "password": GOOD_PASSWORD}, format="json"

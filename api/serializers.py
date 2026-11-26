@@ -24,6 +24,8 @@ from __future__ import annotations
 from urllib.parse import urlsplit
 
 from django.conf import settings
+from django.utils import timezone
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
 
@@ -201,6 +203,98 @@ class CustomerPasswordSerializer(serializers.Serializer):
     def validate_new_password(self, value: str) -> str:
         validate_password_strength(value, user=self.context.get("customer"))
         return value
+
+
+class CustomerPasswordForgotSerializer(serializers.Serializer):
+    """"Text me a reset code." A number and nothing else."""
+
+    phone = PhoneField()
+
+
+class CustomerPasswordResetSerializer(serializers.Serializer):
+    """Redeem a reset code: the number, the code, and the password to set.
+
+    `code` is a CharField for the reason `PhoneVerifySerializer` gives, and
+    roomy because the console shows it as `1234 5678` and people type the
+    space; `password_reset.normalise_code` keeps the digits.
+
+    **The strength check runs against an unsaved `Customer(phone=...)`**, not
+    the account row. Looking the account up here would make a weak password a
+    different answer for a number that has an account than for one that does
+    not — and the check that matters most, refusing the phone number itself as
+    the password, needs only the number.
+    """
+
+    phone = PhoneField()
+    code = serializers.CharField(max_length=32)
+    new_password = serializers.CharField(**PASSWORD_INPUT)
+
+    def validate(self, attrs):
+        validate_password_strength(attrs["new_password"], user=Customer(phone=attrs["phone"]))
+        return attrs
+
+
+class StaffCustomerSerializer(serializers.ModelSerializer):
+    """A customer account as the console's Customers page shows it. Admin-only.
+
+    A separate class from `CustomerSerializer` for the reason the two product
+    serializers are separate: this one carries order history and reset state,
+    which the customer's own screens have no use for, and keeping them apart
+    means adding a field to one can never leak it through the other.
+
+    `order_count`, `last_order_at` and `reset_expires_at` are annotations the
+    list view adds — they are what an Admin checks a caller against before
+    issuing a code ("when did you last order?"), so they are on the row rather
+    than a click away.
+    """
+
+    phone_verified = serializers.SerializerMethodField()
+    order_count = serializers.IntegerField(read_only=True, default=0)
+    last_order_at = serializers.DateTimeField(read_only=True, default=None)
+    reset_pending_until = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Customer
+        fields = [
+            "id",
+            "phone",
+            "name",
+            "is_active",
+            "phone_verified",
+            "created_at",
+            "last_login_at",
+            "order_count",
+            "last_order_at",
+            "reset_pending_until",
+        ]
+
+    def get_phone_verified(self, obj: Customer) -> bool:
+        return obj.phone_verified_at is not None
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_reset_pending_until(self, obj: Customer) -> str | None:
+        """When the outstanding code expires, or None when there is none live.
+
+        An expired row is not deleted until somebody tries it, so the time is
+        compared here rather than trusted for existing.
+        """
+        expires_at = getattr(obj, "reset_expires_at", None)
+        if expires_at is None or expires_at <= timezone.now():
+            return None
+        return serializers.DateTimeField().to_representation(expires_at)
+
+
+class StaffPasswordResetResponseSerializer(serializers.Serializer):
+    """Output only, for drf-spectacular. **Carries a live credential.**
+
+    The one response in the API with a code in it, because the Admin who asked
+    for it has to read it out. Shown once; the view sends `no-store`.
+    """
+
+    code = serializers.CharField()
+    expires_at = serializers.DateTimeField()
+    expires_in = serializers.IntegerField()
+    customer = StaffCustomerSerializer()
 
 
 class CustomerClaimSerializer(serializers.Serializer):
@@ -1304,6 +1398,10 @@ class StoreConfigSerializer(serializers.Serializer):
     # Display only: the total a customer pays still comes from the quote, which
     # applies it in `api/pricing.py`. Zero while `online_payments` is false.
     cod_fee = serializers.DecimalField(max_digits=10, decimal_places=2)
+    # Whether `/api/auth/customer/password/forgot` can text a code right now.
+    # False until an SMS provider is configured; the reset screen then sends
+    # the customer to the shop instead of offering a button that answers 503.
+    password_reset_by_sms = serializers.BooleanField()
 
 
 class StoreSettingsSerializer(serializers.ModelSerializer):

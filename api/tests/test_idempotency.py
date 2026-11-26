@@ -32,7 +32,7 @@ class IdempotentCheckoutTests(APITestBase):
         self.key = str(uuid.uuid4())
 
     def checkout(self, key: str | None = None, quantity: int = 2, **overrides):
-        self.as_anonymous()
+        self.as_customer(self.shopper())
         headers = {}
         if key is not None:
             headers["HTTP_IDEMPOTENCY_KEY"] = key
@@ -82,7 +82,7 @@ class IdempotentCheckoutTests(APITestBase):
         first = self.checkout(self.key, quantity=2)
 
         other = self.make_product(name="Something else", price="99.00", stock=10)
-        self.as_anonymous()
+        self.as_customer(self.shopper())
         second = self.client.post(
             "/api/store/orders",
             self.checkout_payload(other, 5),

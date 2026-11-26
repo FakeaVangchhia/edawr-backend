@@ -22,7 +22,7 @@ class OrderHistoryVisibilityTests(APITestBase):
 
     def _guest_order_from(self, phone: str) -> Order:
         """An order placed with no account, carrying `phone` as the contact."""
-        return self.place_order(self.product, 1, customer_phone=phone)
+        return self.guest_order(self.product, 1, customer_phone=phone)
 
     def test_an_unverified_customer_cannot_see_a_guest_order_with_their_number(self):
         """**The privacy rule.**
@@ -157,7 +157,7 @@ class OrderClaimTests(APITestBase):
         self.product = self.make_product(price="62.00", stock=50)
 
     def test_claiming_an_unowned_order_links_it(self):
-        order = self.place_order(self.product, 1)
+        order = self.guest_order(self.product, 1)
         customer = self.as_customer()
 
         response = self.client.post(
@@ -170,7 +170,7 @@ class OrderClaimTests(APITestBase):
 
     def test_the_claimed_order_then_appears_in_the_history(self):
         """Even unverified — the token is the evidence, not the number."""
-        order = self.place_order(self.product, 1, customer_phone="+919000000701")
+        order = self.guest_order(self.product, 1, customer_phone="+919000000701")
         self.as_customer()
 
         self.client.post(CLAIM, {"tracking_token": order.tracking_token}, format="json")
@@ -178,7 +178,7 @@ class OrderClaimTests(APITestBase):
         self.assertEqual(len(self.client.get(URL).data), 1)
 
     def test_claiming_twice_is_a_success_not_a_conflict(self):
-        order = self.place_order(self.product, 1)
+        order = self.guest_order(self.product, 1)
         self.as_customer()
         body = {"tracking_token": order.tracking_token}
 
@@ -186,7 +186,7 @@ class OrderClaimTests(APITestBase):
         self.assertEqual(self.client.post(CLAIM, body, format="json").status_code, 200)
 
     def test_an_order_owned_by_someone_else_cannot_be_claimed(self):
-        order = self.place_order(self.product, 1)
+        order = self.guest_order(self.product, 1)
         owner = self.make_customer(phone="+919000000702")
         Order.objects.filter(pk=order.pk).update(customer=owner)
 
@@ -209,7 +209,7 @@ class OrderClaimTests(APITestBase):
         self.assertEqual(response.status_code, 404)
 
     def test_an_anonymous_caller_cannot_claim(self):
-        order = self.place_order(self.product, 1)
+        order = self.guest_order(self.product, 1)
         self.as_anonymous()
 
         response = self.client.post(

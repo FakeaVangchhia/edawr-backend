@@ -511,6 +511,28 @@ OTP_TTL_SECONDS = env_int("OTP_TTL_SECONDS", 600)
 OTP_CODE_DIGITS = env_int("OTP_CODE_DIGITS", 6)
 
 # --------------------------------------------------------------------------
+# Password reset (api/password_reset.py)
+# --------------------------------------------------------------------------
+# A reset code is redeemed by someone who is *not* signed in, so unlike the OTP
+# above there is no account to throttle — only an IP address, which a script
+# rotates for free. The limit that holds is the attempt counter on the stored
+# code: this many wrong guesses and the code is deleted. Eight digits against
+# five guesses is one chance in twenty million per code issued.
+PASSWORD_RESET_CODE_DIGITS = env_int("PASSWORD_RESET_CODE_DIGITS", 8)
+PASSWORD_RESET_MAX_ATTEMPTS = env_int("PASSWORD_RESET_MAX_ATTEMPTS", 5)
+
+# How long a code read out at the shop stays good. Long enough for a customer to
+# walk home or find their laptop; short enough that a code written on a receipt
+# and left on the counter is dead by closing. An SMS code lives for
+# OTP_TTL_SECONDS instead, because the registered message states that number.
+PASSWORD_RESET_STAFF_TTL_MINUTES = env_int("PASSWORD_RESET_STAFF_TTL_MINUTES", 30)
+
+# Texts per account per hour from "Forgot password?". Every one costs the shop
+# money and buzzes a phone whose owner may not have asked, and the request is
+# anonymous — so this cap is per account, on top of the per-IP `otp` scope.
+PASSWORD_RESET_SMS_PER_HOUR = env_int("PASSWORD_RESET_SMS_PER_HOUR", 3)
+
+# --------------------------------------------------------------------------
 # Online payment (Razorpay)
 # --------------------------------------------------------------------------
 # Cash on delivery needs none of this and keeps working without it. Online

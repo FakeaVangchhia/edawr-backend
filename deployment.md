@@ -457,6 +457,24 @@ the log, where anyone with a dashboard login can read it, and the endpoint
 answers 200 while the customer's phone stays silent. `check_production_safety()`
 refuses to boot on it.
 
+### The same provider turns on "Forgot password?"
+
+`POST /api/auth/customer/password/forgot` texts a password-reset code through
+the same `send_otp` and the same registered message, so there is no second DLT
+template to register. Until a provider exists it answers 503 and the storefront
+and app read `password_reset_by_sms: false` from `/api/store/config` and send
+the customer to the shop instead, where an **Admin** issues a code from the
+console's Customers page. That route works today and needs nothing configured.
+
+A texted reset code also stamps `phone_verified_at` when it is redeemed, since
+receiving it proves exactly what the verification code proves. A code issued at
+the shop never does. Per-account texts are capped by
+`PASSWORD_RESET_SMS_PER_HOUR` (3) on top of the per-IP `otp` scope, because each
+one costs money and the request is anonymous.
+
+`0019_customer_password_reset` adds one empty table; both deploy paths run it
+before the new code serves traffic.
+
 ### What a verified number unlocks
 
 One rule, in `api/views/customer.py::visible_orders`: a verified account

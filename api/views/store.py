@@ -1,7 +1,8 @@
-"""The public storefront: catalogue, basket pricing, checkout and tracking.
+"""The storefront: catalogue, basket pricing, checkout and tracking.
 
-Everything in this module is reachable without a token, which makes the module
-boundary itself a security control. `products.py` inherits `AdminAPIView` and is
+Everything in this module is reachable without a token **except placing an
+order**, which `CheckoutView` gates on a customer token — see its docstring.
+The rest being public is what makes the module boundary a security control. `products.py` inherits `AdminAPIView` and is
 admin-only; nothing here does, and nothing here may return a serializer that
 carries staff-only data. That is why the catalogue uses
 `StoreProductSerializer` rather than the `ProductSerializer` the admin console
@@ -30,7 +31,7 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from api import payments
+from api import payments, sms
 from api.checkout import BasketUnavailable, cancel_order, place_order, quote
 from api.exceptions import PaymentGatewayError
 from api.models import (
@@ -44,6 +45,7 @@ from api.models import (
     Suggestion,
 )
 from api.paging import read_page
+from api.permissions import IsCustomer
 from api.pricing import cod_fee_for, default_tier, delivery_tiers, money, resolve_tier
 from api.serializers import (
     BasketQuoteSerializer,
@@ -119,6 +121,10 @@ class StoreConfigView(APIView):
                     # Zero whenever online payment is off: cash is then the
                     # only way to pay and carries no surcharge.
                     "cod_fee": cod_fee_for(Order.COD),
+                    # Whether "Forgot password?" can text a code, so the reset
+                    # screen says "we will text you" or "ask at the shop" up
+                    # front instead of letting the customer find the 503.
+                    "password_reset_by_sms": sms.can_send(),
                 }
             ).data
         )
@@ -462,18 +468,27 @@ class BasketQuoteView(APIView):
 
 
 class CheckoutView(APIView):
-    """POST /api/store/orders — place an order.
+    """POST /api/store/orders — place an order. **Signed-in customers only.**
 
-    **Public, and it stays public now that customers can have accounts.** Guest
-    checkout is the main path, not a fallback: requiring an account here would
-    cost a fifth to a third of first-time buyers, and the tracking token and the
-    idempotency key were both designed to work without one. A signed-in caller
-    is recognised and their order is linked to them; everyone else is served
-    exactly as before.
+    The one endpoint in this module that needs a token. It used to be public,
+    with guest checkout as the main path; the shop decided every order must
+    belong to an account, so a request without a customer token is **401** —
+    which is what sends both clients to their sign-in screen — and a staff
+    token is **403**, the usual wrong-kind answer. Browsing, the basket and the
+    quote stay public: what is gated is the purchase, not the shop window.
 
-    That makes it the one unauthenticated endpoint in the system that writes
-    rows and moves stock, so it is throttled (`checkout` scope) — without a
-    limit, a loop empties the catalogue's stock into orders nobody placed.
+    The order is always linked to the caller (`Order.customer` from the token,
+    never the body). `customer_phone` in the body is still the number the rider
+    calls, and may differ from the account's — somebody ordering for their
+    mother is ordinary — so it is not forced to match.
+
+    Guest orders placed before this changed still exist with `customer` NULL,
+    and everything that reads them (tracking by token, claiming at sign-up,
+    `visible_orders` for a verified number) is unchanged.
+
+    It writes rows and moves stock, so it keeps its `checkout` throttle, now
+    keyed per account rather than per IP — a family behind one carrier NAT no
+    longer shares a budget.
 
     **`Idempotency-Key` is read from the header, not the body.** The checkout
     body is the money boundary: it carries product ids and quantities and
@@ -484,6 +499,7 @@ class CheckoutView(APIView):
     """
 
     throttle_scope = "checkout"
+    permission_classes = [IsCustomer]
 
     # Long enough for a UUID with room to spare, short enough that the column
     # cannot be used as free storage. Anything longer is refused rather than
@@ -509,12 +525,10 @@ class CheckoutView(APIView):
                 f"Idempotency-Key must be at most {self.MAX_KEY_LENGTH} characters."
             )
 
-        # The account, when there is one — read from the token and never from
-        # the body, which is the same rule the rider endpoints follow. The
-        # `isinstance` matters: this endpoint is public, so `request.user` may
-        # equally be an admin or a rider testing an order, and neither of those
-        # should end up owning it.
-        customer = request.user if isinstance(request.user, Customer) else None
+        # The account — read from the token and never from the body, which is
+        # the same rule the rider endpoints follow. `IsCustomer` has already
+        # refused anything that is not an active customer.
+        customer = request.user
 
         # Give back stock held by abandoned online payments before this basket
         # is checked against it. There is no background worker, and checkout is

@@ -52,6 +52,18 @@ class SmsNotConfigured(RuntimeError):
     """
 
 
+def can_send() -> bool:
+    """Whether any backend will try to deliver a message.
+
+    For the clients' benefit, via `/api/store/config`: the password-reset
+    screen says "we will text you a code" or "ask at the shop" before the
+    customer taps anything, rather than letting them discover the 503. `console`
+    counts as able because it is development-only — production refuses to boot
+    on it.
+    """
+    return settings.SMS_BACKEND != "disabled"
+
+
 def send_otp(phone: str, code: str) -> None:
     """Send one verification code to one number.
 

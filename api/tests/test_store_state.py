@@ -28,7 +28,7 @@ class ClosedStoreTests(APITestBase):
         self.product = self.make_product(stock=10)
 
     def _checkout(self):
-        self.as_anonymous()
+        self.as_customer(self.shopper())
         return self.client.post(
             "/api/store/orders", self.checkout_payload(self.product, 1), format="json"
         )
@@ -149,7 +149,7 @@ class DeliveryZoneTests(APITestBase):
         self.product = self.make_product(stock=10)
 
     def _checkout(self, **coords):
-        self.as_anonymous()
+        self.as_customer(self.shopper())
         return self.client.post(
             "/api/store/orders",
             self.checkout_payload(self.product, 1, **coords),
@@ -199,7 +199,7 @@ class DeliveryZoneTests(APITestBase):
         self.assertIsNone(order.customer_longitude)
 
     def test_half_a_position_is_a_client_bug_not_an_unknown(self):
-        self.as_anonymous()
+        self.as_customer(self.shopper())
         payload = self.checkout_payload(self.product, 1)
         payload.pop("customer_longitude")
 

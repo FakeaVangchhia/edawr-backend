@@ -100,6 +100,8 @@ authoritative list, with the reasoning beside each group.
 | POST | `/api/auth/customer/signup`, `/api/auth/customer/login` | public | `{phone, password}` → `{access_token, customer}` |
 | GET / PATCH | `/api/auth/customer/me` | customer | revalidate; change the name |
 | POST | `/api/auth/customer/password`, `/api/auth/customer/logout` | customer | change password (returns a fresh token); sign out everywhere |
+| POST | `/api/auth/customer/password/forgot` | public | text a reset code — 202 for every number; 503 until an SMS provider exists |
+| POST | `/api/auth/customer/password/reset` | public | phone + one-time code + new password → session; signs out every other device |
 | GET | `/api/customer/orders` | customer | this account's order history |
 | POST | `/api/customer/orders/claim` | customer | attach an order by its tracking token |
 | POST / DELETE | `/api/customer/push-token` | customer | register / forget a handset |
@@ -109,7 +111,7 @@ authoritative list, with the reasoning beside each group.
 | GET | `/api/store/promos` | public | the home-page banners that are live now |
 | POST | `/api/store/suggestions` | public | an answer to the poll sticker |
 | POST | `/api/store/quote` | public | price a basket without placing it |
-| POST | `/api/store/orders` | public | **place an order**; `Idempotency-Key` header makes a retry safe |
+| POST | `/api/store/orders` | customer | **place an order** — 401 without a customer token; `Idempotency-Key` header makes a retry safe |
 | GET | `/api/store/orders/{token}` | public | track by unguessable token |
 | POST | `/api/store/orders/{token}/cancel` | public | customer cancels; restores stock |
 | GET / POST | `/api/store/orders/{token}/rider-location`, `.../location` | public | the rider's position; the customer's own (dormant — see Known gaps) |
@@ -136,6 +138,8 @@ authoritative list, with the reasoning beside each group.
 | GET | `/api/delivery/{id}/dashboard` | rider | own feed only |
 | GET / POST / PUT / DELETE | `/api/admins[/{id}]` | Admin | console accounts and roles |
 | GET | `/api/audit` | Admin | who changed what |
+| GET | `/api/customers` | Admin | shopper accounts with order count; `?q=` name or any part of the number |
+| POST | `/api/customers/{id}/password-reset` | Admin | issue a one-time reset code to read out (the only response carrying a credential); audited |
 
 ---
 
