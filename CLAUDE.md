@@ -177,8 +177,10 @@ because it must also restore stock under a lock.
 `Failed` is terminal and restores **nothing** — when the rider reports it the bag
 is on a bike, and restocking then would list units the store cannot pick.
 `checkout.restock_failed_order()` is the separate step behind
-`POST /api/orders/{id}/restock`, idempotent on `restocked_at`, and it requires a
-reason: that sentence is what the store reads when the customer rings.
+`POST /api/orders/{id}/restock`, idempotent on `restocked_at`, and takes no body.
+The reason belongs to the move to `Failed` itself, which refuses an empty one
+(stored as `cancellation_reason`): that sentence is what the store reads when
+the customer rings.
 
 ### Checkout is one transaction, with rows locked in primary-key order
 `api/checkout.py` locks product rows with `select_for_update()` ordered by id, so
